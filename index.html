@@ -109,7 +109,7 @@ input.money{font-size:28px;font-weight:700;text-align:center}
 
 <script>
 /* ================= utilidades ================= */
-const APP_VERSION = '2026.12.09-15';
+const APP_VERSION = '2026.12.09-16';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -141,13 +141,13 @@ const DEFAULT_CATS = [
 
 function emptyData(){
   return {version:1, people:{a:{name:'Pessoa A'}, b:{name:'Pessoa B'}}, incomes:[], categories:DEFAULT_CATS,
-          cards:[], fixed:[], tx:[], settlements:[], savings:[], budgets:{}};
+          cards:[], fixed:[], tx:[], settlements:[], savings:[], budgets:{}, extras:[], settings:{}};
 }
 
 /* Toda alteração é uma "operação". Elas ficam numa fila (funciona offline)
    e são reaplicadas sobre a versão mais recente do GitHub antes de salvar. */
 function applyOp(d, op){
-  d = structuredClone(d); const p = op.p; d.budgets = d.budgets || {};
+  d = structuredClone(d); const p = op.p; d.budgets = d.budgets || {}; d.extras = d.extras || []; d.settings = d.settings || {};
   const up = (list, item) => { const i = d[list].findIndex(x => x.id === item.id); i >= 0 ? d[list][i] = item : d[list].push(item); };
   const del = (list, id) => d[list] = d[list].filter(x => x.id !== id);
   switch (op.t){
@@ -176,8 +176,11 @@ function applyOp(d, op){
       break;
     case 'reset':
       if (p.scope === 'all') return emptyData();
-      d.tx = []; d.settlements = []; d.savings = [];
+      d.tx = []; d.settlements = []; d.savings = []; d.extras = [];
       break;
+    case 'extra': up('extras', p); break;
+    case 'delExtra': del('extras', p.id); break;
+    case 'settings': d.settings = {...d.settings, ...p}; break;
     case 'delMerchant': d.merchants = {...(d.merchants || {})}; delete d.merchants[p.key]; break;
   }
   return d;
@@ -259,7 +262,11 @@ function incomeFor(person, ym){
   const list = D().incomes.filter(i => i.person === person && i.from <= ym).sort((x, y) => y.from.localeCompare(x.from));
   return list[0]?.amount || 0;
 }
-function ratioA(ym){ const a = incomeFor('a', ym), b = incomeFor('b', ym); return a + b ? a / (a + b) : .5; }
+const extrasList = () => D().extras || [];
+function extrasFor(person, ym){ return extrasList().filter(x => x.person === person && ymOf(x.date) === ym).reduce((s, x) => s + x.amount, 0); }
+const totalIncome = (person, ym) => incomeFor(person, ym) + extrasFor(person, ym);
+const extrasInRatio = () => !!(D().settings || {}).extrasInRatio;
+function ratioA(ym){ const f = extrasInRatio() ? totalIncome : incomeFor; const a = f('a', ym), b = f('b', ym); return a + b ? a / (a + b) : .5; }
 function shares(split, ym, amount){
   if (split === 'a') return {a: amount, b: 0};
   if (split === 'b') return {a: 0, b: amount};
@@ -305,7 +312,7 @@ function render(){
 function vHome(){
   const d = D(), ps = allParts().filter(p => p.ym === curYm);
   const tot = ps.reduce((s, p) => s + p.amount, 0), sa = ps.reduce((s, p) => s + p.a, 0), sb = ps.reduce((s, p) => s + p.b, 0);
-  const ia = incomeFor('a', curYm), ib = incomeFor('b', curYm), ra = ratioA(curYm);
+  const ia = totalIncome('a', curYm), ib = totalIncome('b', curYm), ra = ratioA(curYm), xa = extrasFor('a', curYm), xb = extrasFor('b', curYm);
   const bal = balance();
   const balTxt = bal === 0 ? '<span class="ok">Tudo certo, ninguém deve nada 🎉</span>'
     : `<b class="${bal > 0 ? 'b' : 'a'}">${esc(pname(bal > 0 ? 'b' : 'a'))}</b> deve <b>${brl(Math.abs(bal))}</b> para <b class="${bal > 0 ? 'a' : 'b'}">${esc(pname(bal > 0 ? 'a' : 'b'))}</b>`;
@@ -327,8 +334,8 @@ function vHome(){
   ${vBudgetAlert(curYm)}
   <div class="card"><h2>Resumo do mês</h2>
     <div class="grid2">
-      <div class="tile"><div class="small mute"><span class="dot a"></span>${esc(pname('a'))}</div><div><b>${brl(ia)}</b> <span class="small mute">${Math.round(ra * 100)}%</span></div></div>
-      <div class="tile"><div class="small mute"><span class="dot b"></span>${esc(pname('b'))}</div><div><b>${brl(ib)}</b> <span class="small mute">${Math.round((1 - ra) * 100)}%</span></div></div>
+      <div class="tile"><div class="small mute"><span class="dot a"></span>${esc(pname('a'))}</div><div><b>${brl(ia)}</b> <span class="small mute">${Math.round(ra * 100)}%</span></div>${xa ? `<div class="small ok">inclui +${brl(xa)} extra</div>` : ''}</div>
+      <div class="tile"><div class="small mute"><span class="dot b"></span>${esc(pname('b'))}</div><div><b>${brl(ib)}</b> <span class="small mute">${Math.round((1 - ra) * 100)}%</span></div>${xb ? `<div class="small ok">inclui +${brl(xb)} extra</div>` : ''}</div>
     </div>
     <div class="split"><i style="width:${ra * 100}%"></i><i style="width:${(1 - ra) * 100}%"></i></div>
     <div class="row"><span>Gastos do mês</span><b>${brl(tot)}</b></div>
@@ -378,6 +385,7 @@ function vExtrato(){
     ${fC && (D().budgets || {})[fC] ? (() => { const r = budgetRows(curYm).find(x => x.id === fC) || {id: fC, spent: 0, limit: D().budgets[fC], pct: 0}; return `<div style="margin-bottom:8px">${catRow(r, monthPace(curYm)).replace(/onclick="[^"]*"/, '')}</div>`; })() : ''}
     <div id="txList">${txList()}</div>
     <div class="small mute" style="margin-top:8px">Compras no cartão aparecem no mês da fatura.</div></div>
+  ${vExtrasCard(curYm)}
   ${st.length ? `<div class="card"><h2>Acertos</h2>${st.map(s => `<div class="row"><span>${fmtDate(s.date)} · ${esc(pname(s.from))} → ${esc(pname(s.to))}</span><span><b>${brl(s.amount)}</b> <button class="danger sm" onclick="if(confirm('Apagar este acerto?'))dispatch('delSettle',{id:'${s.id}'})">✕</button></span></div>`).join('')}</div>` : ''}`;
 }
 
@@ -423,6 +431,7 @@ function vAjustes(){
     <div class="grid2"><div class="tile"><div class="small mute"><span class="dot a"></span>${esc(pname('a'))} hoje</div><b>${brl(incomeFor('a', ym))}</b></div><div class="tile"><div class="small mute"><span class="dot b"></span>${esc(pname('b'))} hoje</div><b>${brl(incomeFor('b', ym))}</b></div></div>
     ${inc.map(i => `<div class="row"><span><span class="dot ${i.person}"></span>${esc(pname(i.person))} a partir de ${i.from.split('-').reverse().join('/')}</span><span>${brl(i.amount)} <button class="danger sm" onclick="if(confirm('Apagar?'))dispatch('delIncome',{id:'${i.id}'})">✕</button></span></div>`).join('')}
     <div class="actions"><button onclick="openIncome()">Registrar salário / aumento</button></div>
+    <label style="display:flex;gap:8px;align-items:center;font-size:14px;color:var(--ink);font-weight:500;margin-top:14px"><input type="checkbox" style="width:auto" ${extrasInRatio() ? 'checked' : ''} onchange="dispatch('settings',{extrasInRatio:this.checked})"> Entradas extras contam na divisão proporcional do mês</label>
     <div class="note">A divisão "proporcional" usa o salário de cada um no mês do gasto. Quando alguém tiver aumento, é só registrar o novo valor a partir do mês certo, e o histórico continua igual.</div></div>
   <div class="card"><h2>Despesas fixas</h2>
     ${d.fixed.map(f => `<div class="tx" onclick="openFixed('${f.id}')"><div class="em">${catOf(f.category).icon}</div><div class="mid"><div>${esc(f.desc)}${f.active === false ? ' <span class="small mute">(pausada)</span>' : ''}</div><div class="small mute">dia ${f.dueDay} · ${{prop:'proporcional', half:'meio a meio', a:'só ' + pname('a'), b:'só ' + pname('b')}[f.split]}</div></div><b>${brl(f.amount)}</b></div>`).join('') || '<div class="empty">Aluguel, internet, streaming…</div>'}
@@ -521,7 +530,8 @@ function openTx(id, preset){
   window._txExtra = !id && preset?.fixedId ? {fixedId: preset.fixedId, fixedYm: preset.fixedYm} : {};
   const src = preset?._src;
   window._notifId = !id && preset?._notifId || null; window._dupOk = false;
-  openSheet(`<h3>${id ? 'Editar lançamento' : 'Novo gasto'}</h3>
+  openSheet(`<h3>${id ? 'Editar lançamento' : 'Novo lançamento'}</h3>
+    ${id ? '' : kindSeg('tx')}
     ${!id && !src ? `<div class="seg" style="margin-bottom:10px"><button type="button" class="chip" onclick="pasteNotif()">📋 Colar notificação</button><button type="button" class="chip" onclick="pickPrint()">📷 Ler print</button></div>` : ''}
     ${src ? `<div class="note" style="margin:0 0 10px">✨ Preenchido a partir ${src === 'print' ? 'do print' : src === 'link' ? 'da automação' : src === 'notif' ? 'da notificação do banco' : 'da notificação'}. Confira e toque em Salvar.</div>` : ''}
     ${preset?._warn ? `<div class="note" style="margin:0 0 10px;color:var(--bad)">${preset._warn}</div>` : ''}
@@ -551,7 +561,7 @@ function openTx(id, preset){
     const last = D().tx.filter(x => merchantKey(x.desc) === merchantKey(q)).sort((x, y) => y.date.localeCompare(x.date))[0];
     if (last) setChip('split', last.split);
   });
-  hint(); if (!id && !src) setTimeout(() => $('#f_amount').focus(), 100);
+  hint(); if (!id && !src) setTimeout(() => $('#f_amount')?.focus(), 100);
 }
 function saveTx(id){
   const amount = parseMoney($('#f_amount').value); if (amount <= 0) return toast('Informe o valor');
@@ -710,7 +720,8 @@ function monthStats(ym){
   const cats = {}; ps.forEach(p => cats[p.tx.category] = (cats[p.tx.category] || 0) + p.amount);
   const saved = k => d.savings.filter(x => ymOf(x.date) === ym && x.owner === k).reduce((s, x) => s + x.amount, 0);
   const big = ps.slice().sort((x, y) => y.amount - x.amount)[0];
-  return {ym, n: ps.length, tot, sa, sb, ia: incomeFor('a', ym), ib: incomeFor('b', ym), cats, big,
+  const catsBy = {}; ps.forEach(p => { const c = catsBy[p.tx.category] = catsBy[p.tx.category] || {a: 0, b: 0}; c[p.tx.payer] += p.amount; });
+  return {ym, n: ps.length, tot, sa, sb, ia: totalIncome('a', ym), ib: totalIncome('b', ym), xa: extrasFor('a', ym), xb: extrasFor('b', ym), catsBy, cats, big,
     paidA: sum(p => p.tx.payer === 'a'), paidB: sum(p => p.tx.payer === 'b'), savA: saved('a'), savB: saved('b'), savJ: saved('joint')};
 }
 const pctChange = (a, b) => b ? Math.round((a - b) / b * 100) : null;
@@ -720,7 +731,7 @@ function openClosing(ym){
   const over = Object.entries(b).filter(([id, lim]) => (m.cats[id] || 0) > lim);
   const catList = Object.entries(m.cats).sort((x, y) => y[1] - x[1]);
   const person = (k, inc, part, sav, paid) => `<div class="tile"><div class="small mute"><span class="dot ${k}"></span>${esc(pname(k))}</div>
-    <div class="small">Renda <b>${brl(inc)}</b></div><div class="small">Parte nos gastos <b>${brl(part)}</b></div><div class="small">Pagou <b>${brl(paid)}</b></div>
+    <div class="small">Renda <b>${brl(inc)}</b>${(k === 'a' ? m.xa : m.xb) ? ` <span class="ok">(+${brl(k === 'a' ? m.xa : m.xb)} extra)</span>` : ''}</div><div class="small">Parte nos gastos <b>${brl(part)}</b></div><div class="small">Pagou <b>${brl(paid)}</b></div>
     <div class="small">Sobrou <b class="${inc - part < 0 ? 'bad' : 'ok'}">${brl(inc - part)}</b></div>${sav ? `<div class="small">Guardou <b class="ok">${brl(sav)}</b></div>` : ''}</div>`;
   const bal = balance();
   openSheet(`<h3>📊 Fechamento de ${name.toLowerCase()}</h3>
@@ -734,7 +745,8 @@ function openClosing(ym){
       : Object.keys(b).length ? '<label>Limites</label><div class="ok">Todas as categorias ficaram dentro do limite ✅</div>' : ''}
     <label>Por categoria (comparado ao mês anterior)</label>
     ${catList.length ? catList.map(([id, v]) => { const c = pctChange(v, p.cats[id] || 0);
-      return `<div class="row"><span>${catOf(id).icon} ${esc(catOf(id).name)}</span><span>${brl(v)} ${c == null ? '<span class="small mute">novo</span>' : `<span class="small ${c > 10 ? 'bad' : c < -10 ? 'ok' : 'mute'}">${c > 0 ? '+' : ''}${c}%</span>`}</span></div>`; }).join('') : '<div class="empty">Sem gastos.</div>'}
+      const by = m.catsBy[id] || {a: 0, b: 0};
+      return `<div class="row"><span>${catOf(id).icon} ${esc(catOf(id).name)}<div class="small mute"><span class="dot a"></span>${brl(by.a)} · <span class="dot b"></span>${brl(by.b)}</div></span><span>${brl(v)} ${c == null ? '<span class="small mute">novo</span>' : `<span class="small ${c > 10 ? 'bad' : c < -10 ? 'ok' : 'mute'}">${c > 0 ? '+' : ''}${c}%</span>`}</span></div>`; }).join('') : '<div class="empty">Sem gastos.</div>'}
     ${m.big ? `<label>Maior gasto</label><div>${esc(m.big.tx.desc || catOf(m.big.tx.category).name)} · <b>${brl(m.big.amount)}</b> <span class="small mute">(${esc(pname(m.big.tx.payer))}, ${fmtDate(m.big.tx.date)})</span></div>` : ''}
     <div class="actions"><button class="ghost" onclick="closeSheet()">Fechar</button>${bal ? `<button onclick="closeSheet();openSettle(${Math.abs(bal)}, '${bal > 0 ? 'b' : 'a'}')">Registrar acerto</button>` : ''}</div>`);
   localStorage.setItem('closingSeen', ym);
@@ -817,7 +829,7 @@ function openPinSetup(){
     <label>Repita o PIN</label><input id="p2" type="password" inputmode="numeric" maxlength="6" autocomplete="off">
     <div class="note">O PIN vale só neste aparelho. Se esquecer, dá para desconectar e entrar de novo com o token.</div>
     <div class="actions"><button onclick="savePin()">Salvar PIN</button></div>`);
-  setTimeout(() => $('#p1').focus(), 100);
+  setTimeout(() => $('#p1')?.focus(), 100);
 }
 async function savePin(){
   const a = $('#p1').value.trim(), b = $('#p2').value.trim();
@@ -839,6 +851,47 @@ function vSecurityCard(){
     ${!dev && isAndroidApp && typeof Android.canAuth !== 'function' ? '<div class="small mute" style="margin-top:6px">A digital fica disponível ao atualizar o app Android.</div>' : ''}
     ${!dev && isAndroidApp && typeof Android.canAuth === 'function' ? '<div class="small mute" style="margin-top:6px">Para usar a digital, ative um bloqueio de tela no celular.</div>' : ''}
     ${c.mode === 'pin' ? '<div class="actions"><button class="ghost sm" onclick="setLockMode(\'pin\')">Trocar PIN</button></div>' : ''}</div>`;
+}
+
+
+/* ================= entradas extras ================= */
+const EXTRA_TYPES = [['13', '🎁 13º'], ['ferias', '🏖️ Férias'], ['freela', '💻 Freela'], ['bonus', '⭐ Bônus/PLR'], ['reembolso', '↩️ Reembolso'], ['venda', '🏷️ Venda'], ['rend', '📈 Rendimento'], ['outro', '💰 Outro']];
+const extraLabel = t => (EXTRA_TYPES.find(x => x[0] === t) || EXTRA_TYPES.at(-1))[1];
+function kindSeg(cur){
+  return `<div class="seg" style="margin-bottom:12px"><button type="button" class="chip ${cur === 'tx' ? 'on' : ''}" onclick="${cur === 'tx' ? '' : 'switchKind(\'tx\')'}">➖ Gasto</button><button type="button" class="chip ${cur === 'extra' ? 'on' : ''}" onclick="${cur === 'extra' ? '' : 'switchKind(\'extra\')'}">➕ Entrada extra</button></div>`;
+}
+function switchKind(k){
+  const amount = parseMoney(($('#f_amount') || $('#e_amount') || {}).value), desc = (($('#f_desc') || $('#e_desc') || {}).value || '').trim();
+  const date = ($('#f_date') || $('#e_date') || {}).value;
+  k === 'extra' ? openExtra(null, {amount, desc, date}) : openTx(null, {amount, desc, ...(date ? {date} : {})});
+}
+function openExtra(id, preset){
+  const x = id ? extrasList().find(e => e.id === id) : {person: cfg.me || 'a', type: 'outro', date: today(), ...(preset || {})};
+  window._extraNotif = !id && preset?._notifId || null;
+  openSheet(`<h3>${id ? 'Editar entrada extra' : 'Nova entrada extra'}</h3>
+    ${id ? '' : kindSeg('extra')}
+    ${preset?._src ? `<div class="note" style="margin:0 0 10px">✨ Dinheiro recebido${preset.desc ? ' de ' + esc(preset.desc) : ''}. Confira e salve como entrada extra.</div>` : ''}
+    <input class="money" id="e_amount" inputmode="decimal" placeholder="R$ 0,00" value="${centsToInput(x.amount)}">
+    <label>Descrição</label><input id="e_desc" value="${esc(x.desc || '')}" placeholder="ex: Freela do site">
+    <label>Tipo</label>${chips('etype', EXTRA_TYPES, x.type)}
+    <label>De quem é?</label>${seg('eperson', whoOpts(), x.person)}
+    <label>Data</label><input id="e_date" type="date" value="${x.date || today()}">
+    <div class="note">${extrasInRatio() ? 'Entradas extras <b>entram</b> no cálculo da divisão proporcional deste mês.' : 'Soma na renda e na sobra do mês. A divisão proporcional continua pelo salário (dá para mudar em Ajustes).'}</div>
+    <div class="actions">${id ? `<button class="danger" onclick="if(confirm('Apagar esta entrada?')){dispatch('delExtra',{id:'${id}'});closeSheet()}">Apagar</button>` : ''}<button onclick="saveExtra('${id || ''}')">Salvar entrada</button></div>`);
+  if (!id && !x.amount) setTimeout(() => $('#e_amount')?.focus(), 100);
+}
+function saveExtra(id){
+  const amount = parseMoney($('#e_amount').value); if (amount <= 0) return toast('Informe o valor');
+  dispatch('extra', {id: id || uid(), amount, desc: $('#e_desc').value.trim(), type: val('etype'), person: val('eperson'), date: $('#e_date').value || today()});
+  if (window._extraNotif && isAndroidApp){ Android.removePending(window._extraNotif); window._extraNotif = null; }
+  closeSheet(); toast('Entrada extra salva 💰');
+}
+function vExtrasCard(ym){
+  const list = extrasList().filter(x => ymOf(x.date) === ym).sort((x, y) => y.date.localeCompare(x.date));
+  if (!list.length) return '';
+  return `<div class="card"><h2>Entradas extras (${brl(list.reduce((s, x) => s + x.amount, 0))})</h2>
+    ${list.map(x => `<div class="tx" onclick="openExtra('${x.id}')"><div class="em">${extraLabel(x.type).split(' ')[0]}</div><div class="mid"><div>${esc(x.desc || extraLabel(x.type).split(' ').slice(1).join(' '))}</div>
+      <div class="small mute"><span class="dot ${x.person}"></span>${esc(pname(x.person))} · ${fmtDate(x.date)}</div></div><b class="ok">+${brl(x.amount)}</b></div>`).join('')}</div>`;
 }
 
 /* ================= duplicados ================= */
@@ -898,6 +951,13 @@ function saveMerchant(key){
 }
 
 /* ================= limites por categoria ================= */
+let catView = '';
+function catSpendBy(ym){ const m = {}; allParts().filter(p => p.ym === ym).forEach(p => { const c = m[p.tx.category] = m[p.tx.category] || {a: 0, b: 0}; c[p.tx.payer] += p.amount; }); return m; }
+function splitLine(by){
+  const t = by.a + by.b; if (!t) return '';
+  return `<div class="split" style="height:5px;margin:5px 0 2px"><i style="width:${by.a / t * 100}%"></i><i style="width:${by.b / t * 100}%"></i></div>
+    <div class="small mute"><span class="dot a"></span>${esc(pname('a'))} ${brl(by.a)} · <span class="dot b"></span>${esc(pname('b'))} ${brl(by.b)}</div>`;
+}
 function catSpend(ym){ const m = {}; allParts().filter(p => p.ym === ym).forEach(p => m[p.tx.category] = (m[p.tx.category] || 0) + p.amount); return m; }
 function budgetRows(ym){
   const sp = catSpend(ym), b = D().budgets || {};
@@ -907,13 +967,13 @@ function budgetRows(ym){
 }
 const lvl = pct => pct == null ? '' : pct >= 1 ? 'bad' : pct >= .8 ? 'warn' : '';
 function monthPace(ym){ const now = today(); if (ymOf(now) !== ym) return null; const [y, m] = ym.split('-').map(Number); return Number(now.slice(8)) / new Date(y, m, 0).getDate(); }
-function catRow(r, pace){
+function catRow(r, pace, by){
   const c = catOf(r.id), maxBar = r.limit ? 1 : null;
   const w = r.limit ? Math.min(r.pct, 1) * 100 : 100;
   const info = r.limit ? (r.pct >= 1 ? `<span class="bad">passou ${brl(r.spent - r.limit)}</span>` : `restam ${brl(r.limit - r.spent)}`) + ` · ${Math.round(r.pct * 100)}% de ${brl(r.limit)}` : 'sem limite';
   return `<div class="catrow" onclick="goCat('${r.id}')"><div class="row" style="padding:0"><span>${c.icon} ${esc(c.name)}</span><b class="${lvl(r.pct)}">${brl(r.spent)}</b></div>
     ${r.limit ? `<div class="bar"><i class="${lvl(r.pct)}" style="width:${w}%"></i>${pace != null ? `<b style="left:${pace * 100}%"></b>` : ''}</div>` : ''}
-    <div class="small mute" style="margin-top:3px">${info}</div></div>`;
+    <div class="small mute" style="margin-top:3px">${info}</div>${by ? splitLine(by) : ''}</div>`;
 }
 function vBudgetAlert(ym){
   const hot = budgetRows(ym).filter(r => r.pct != null && r.pct >= .8);
@@ -922,15 +982,26 @@ function vBudgetAlert(ym){
     ${hot.map(r => `<div class="row" onclick="goCat('${r.id}')"><span>${catOf(r.id).icon} ${esc(catOf(r.id).name)}</span><span class="${lvl(r.pct)}"><b>${Math.round(r.pct * 100)}%</b> · ${r.pct >= 1 ? 'passou ' + brl(r.spent - r.limit) : 'restam ' + brl(r.limit - r.spent)}</span></div>`).join('')}</div>`;
 }
 function vCatCard(ym){
-  const rows = budgetRows(ym), pace = monthPace(ym), b = D().budgets || {};
+  const rows = budgetRows(ym), pace = monthPace(ym), b = D().budgets || {}, by = catSpendBy(ym);
+  const viewSeg = `<div class="seg" style="margin-bottom:8px">${[['', '💑 Casal'], ['a', esc(pname('a'))], ['b', esc(pname('b'))]].map(([v, l]) => `<button class="chip ${catView === v ? 'on' : ''}" onclick="catView='${v}';render()">${l}</button>`).join('')}</div>`;
+  if (catView){
+    const k = catView, list = Object.entries(by).map(([id, v]) => [id, v[k]]).filter(x => x[1] > 0).sort((x, y) => y[1] - x[1]);
+    const tot = list.reduce((s, x) => s + x[1], 0);
+    return `<div class="card"><h2>Gastos por categoria</h2>${viewSeg}
+      <div class="row" style="padding-top:0"><span class="small mute">Pago por ${esc(pname(k))} no mês</span><b>${brl(tot)}</b></div>
+      ${list.length ? list.map(([id, v]) => `<div class="catrow" onclick="goCat('${id}')"><div class="row" style="padding:0"><span>${catOf(id).icon} ${esc(catOf(id).name)}</span><b>${brl(v)}</b></div>
+        <div class="bar"><i style="width:${v / tot * 100}%;background:var(--${k})"></i></div><div class="small mute" style="margin-top:3px">${Math.round(v / tot * 100)}% do que ${esc(pname(k))} pagou</div></div>`).join('')
+        : `<div class="empty">${esc(pname(k))} não pagou nada neste mês.</div>`}
+      <div class="small mute" style="margin-top:6px">Mostra o que cada um pagou (quem passou o cartão ou fez o Pix), não a parte de cada um na divisão.</div></div>`;
+  }
   const totLim = Object.values(b).reduce((s, v) => s + v, 0), totSp = rows.filter(r => r.limit).reduce((s, r) => s + r.spent, 0);
-  return `<div class="card"><h2>Gastos por categoria</h2>
+  return `<div class="card"><h2>Gastos por categoria</h2>${viewSeg}
     ${totLim ? `<div class="row" style="padding-top:0"><span class="small mute">Categorias com limite</span><span class="small"><b class="${lvl(totSp / totLim)}">${brl(totSp)}</b> de ${brl(totLim)}</span></div>` : ''}
-    ${rows.length ? rows.map(r => catRow(r, pace)).join('') : '<div class="empty">Sem gastos neste mês.</div>'}
+    ${rows.length ? rows.map(r => catRow(r, pace, by[r.id])).join('') : '<div class="empty">Sem gastos neste mês.</div>'}
     ${pace != null && totLim ? '<div class="small mute" style="margin-top:6px">A marquinha na barra mostra onde vocês deveriam estar hoje para fechar o mês dentro do limite.</div>' : ''}
     <div class="actions"><button class="ghost" onclick="openBudgets()">${totLim ? 'Ajustar limites' : 'Definir limites'}</button><button class="ghost" onclick="mQ='';openMerchants()">🏷️ Estabelecimentos</button></div></div>`;
 }
-function goCat(id){ fC = id; fQ = ''; tab = 'extrato'; render(); scrollTo(0, 0); }
+function goCat(id){ fC = id; fQ = ''; fP = catView; tab = 'extrato'; render(); scrollTo(0, 0); }
 function openBudgets(){
   const b = D().budgets || {};
   openSheet(`<h3>Limites mensais por categoria</h3>
@@ -979,7 +1050,7 @@ function openReset(scope){
     <label>Para confirmar, digite <b>APAGAR</b></label>
     <input id="r_word" autocomplete="off" autocapitalize="characters" placeholder="APAGAR" oninput="$('#r_go').disabled = this.value.trim() !== 'APAGAR'; $('#r_go').style.opacity = $('#r_go').disabled ? .4 : 1">
     <div class="actions"><button class="ghost" onclick="closeSheet()">Cancelar</button><button id="r_go" class="danger" style="background:var(--bad);color:#fff;opacity:.4" disabled onclick="doReset('${scope}')">${all ? 'Apagar tudo' : 'Apagar movimentações'}</button></div>`);
-  setTimeout(() => $('#r_word').focus(), 100);
+  setTimeout(() => $('#r_word')?.focus(), 100);
 }
 function doReset(scope){
   if ($('#r_word').value.trim() !== 'APAGAR') return;
@@ -1099,6 +1170,7 @@ function fillFromText(text, fromPrint){
   p._raw = text;
   if (!p.amount){ toast(fromPrint ? 'Não achei o valor no print. Tente cortar só a notificação.' : 'Não achei um valor (R$) nesse texto'); return; }
   if (p.partner) return openSettle(p.amount, p.settleFrom, {date: p.date, note: `Pix ${p.dir === 'in' ? 'recebido de' : 'enviado para'} ${esc(pname(p.dir === 'in' ? p.settleFrom : (p.settleFrom === 'a' ? 'b' : 'a')))}: isso é um acerto entre vocês, não um gasto.`});
+  if (p.dir === 'in') return openExtra(null, {amount: p.amount, desc: p.party || '', date: p.date, type: 'outro', _src: 'texto'});
   p._src = fromPrint ? 'print' : 'texto';
   openTx(null, p);
 }
@@ -1165,7 +1237,8 @@ function launchNotif(id, asExpense){
     <div class="big">${brl(p.amount)}</div><div class="mute">${esc(p.party ? 'de ' + p.party : it.app)}</div>
     <div class="note">Isso parece uma <b>entrada</b> de dinheiro, não um gasto.</div>
     <div class="actions"><button class="ghost" onclick="closeSheet();launchNotif('${esc(id)}', true)">Lançar como gasto</button><button onclick="closeSheet();ignoreNotif('${esc(id)}')">Ignorar</button></div>
-    <div class="actions"><button class="ghost" onclick="closeSheet();openSettle(${p.amount}, '${cfg.me === 'a' ? 'b' : 'a'}', {date:'${p.date}', notifId:'${esc(id)}'})">É acerto do casal</button></div>`);
+    <div class="actions"><button class="ghost" onclick="closeSheet();openSettle(${p.amount}, '${cfg.me === 'a' ? 'b' : 'a'}', {date:'${p.date}', notifId:'${esc(id)}'})">É acerto do casal</button></div>
+    <div class="actions"><button onclick="closeSheet();openExtra(null, {amount:${p.amount}, desc:${esc(JSON.stringify(p.party || ''))}, date:'${p.date}', person:'${cfg.me || 'a'}', type:'outro', _src:'notif', _notifId:'${esc(id)}'})">💰 Lançar como entrada extra</button></div>`);
   p._src = 'notif'; p._notifId = id; openTx(null, p);
 }
 function ignoreNotif(id){ Android.removePending(id); render(); }
