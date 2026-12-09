@@ -169,14 +169,14 @@ async function gh(method, body, accept){
 async function loadRemote(){
   const r = await gh('GET');
   if (r.status === 404) return {data:null, sha:null};
-  if (!r.ok) throw new Error('GitHub respondeu ' + r.status);
+  if (!r.ok) throw Object.assign(new Error('GitHub respondeu ' + r.status), {status: r.status});
   const j = await r.json();
   let text = j.content ? b64decode(j.content) : '';
   if (!text && j.size > 0){ const raw = await gh('GET', null, 'application/vnd.github.raw+json'); text = await raw.text(); }
   return {data: text ? JSON.parse(text) : null, sha: j.sha};
 }
 
-let syncing = false, syncAgain = false;
+let syncing = false, syncAgain = false, authError = false;
 async function sync(manual){
   if (!cfg) return;
   if (cfg.demo){ base = view; pending = []; persist(); setSync('modo demo'); return; }
@@ -191,18 +191,20 @@ async function sync(manual){
       if (!batch.length && remote.data){ base = remote.data; sha = remote.sha; break; }
       const msg = batch.length ? batch.map(opLabel).slice(0, 5).join(' | ') + ` [${cfg.me ? D().people[cfg.me].name : 'app'}]` : 'Cria arquivo de dados';
       const r = await gh('PUT', {message: msg, content: b64encode(JSON.stringify(d, null, 1)), ...(remote.sha ? {sha: remote.sha} : {})});
-      if (r.status === 409 || r.status === 422) continue;              // alguém salvou junto: busca de novo e reaplica
-      if (!r.ok) throw new Error('GitHub respondeu ' + r.status);
+      if (r.status === 409 || r.status === 422){ await new Promise(ok => setTimeout(ok, 500 * (tent + 1))); continue; } // alguém salvou junto: busca de novo e reaplica
+      if (!r.ok) throw Object.assign(new Error('GitHub respondeu ' + r.status), {status: r.status});
       const j = await r.json(); base = d; sha = j.content.sha;
       pending = pending.slice(batch.length); break;
     }
-    persist(); recompute(); render();
+    authError = false; persist(); recompute(); render();
     setSync(pending.length ? `⚠ ${pending.length} pendente(s)` : '✓ salvo');
     if (manual) toast('Sincronizado');
   }catch(e){
     console.error(e);
-    setSync(pending.length ? `⚠ offline · ${pending.length} pendente(s)` : '⚠ offline');
-    if (manual) toast(String(e.message).includes('401') ? 'Token inválido ou expirado' : 'Sem conexão com o GitHub');
+    const wasAuth = authError; authError = e.status === 401 || e.status === 403 || e.status === 404;
+    setSync(authError ? '⚠ token' : pending.length ? `⚠ offline · ${pending.length} pendente(s)` : '⚠ offline');
+    if (authError !== wasAuth) render();
+    if (manual) toast(authError ? 'Token inválido, expirado ou sem acesso ao repositório' : 'Sem conexão com o GitHub');
   }finally{
     syncing = false; if (syncAgain){ syncAgain = false; sync(); }
   }
@@ -224,7 +226,10 @@ function shares(split, ym, amount){
 function parts(tx){
   const card = tx.card && D().cards.find(c => c.id === tx.card);
   let start = ymOf(tx.date);
-  if (card && Number(tx.date.slice(8)) >= Number(card.closingDay)) start = addMonths(start, 1);
+  if (card){
+    if (Number(tx.date.slice(8)) >= Number(card.closingDay)) start = addMonths(start, 1);   // passou do fechamento: próxima fatura
+    if (Number(card.dueDay) <= Number(card.closingDay)) start = addMonths(start, 1);        // vence no mês seguinte ao fechamento
+  }
   const n = Math.max(1, tx.installments || 1), each = Math.floor(tx.amount / n), rest = tx.amount - each * n;
   return Array.from({length: n}, (_, i) => {
     const amount = each + (i === 0 ? rest : 0), ym = addMonths(start, i);
@@ -239,7 +244,7 @@ function balance(){
   for (const s of D().settlements) bal += s.from === 'a' ? s.amount : -s.amount;
   return bal;
 }
-const catOf = id => D().categories.find(c => c.id === id) || {icon:'📦', name:'Outros'};
+const catOf = id => { const c = D().categories.find(c => c.id === id) || {icon:'📦', name:'Outros'}; return {...c, icon: esc(c.icon)}; };
 const pname = k => D().people[k]?.name || k;
 
 /* ================= telas ================= */
@@ -265,7 +270,11 @@ function vHome(){
   const byCat = {}; ps.forEach(p => byCat[p.tx.category] = (byCat[p.tx.category] || 0) + p.amount);
   const cats = Object.entries(byCat).sort((x, y) => y[1] - x[1]); const max = cats[0]?.[1] || 1;
   const noIncome = !d.incomes.length;
-  return monthNav() + `
+  const paidA = ps.filter(p => p.tx.payer === 'a').reduce((s, p) => s + p.amount, 0), paidB = tot - paidA;
+  const saved = d.savings.filter(x => ymOf(x.date) === curYm).reduce((s, x) => s + x.amount, 0);
+  const all = allParts(), fixAt = ym => d.fixed.filter(f => f.active !== false && f.start <= ym).reduce((s, f) => s + f.amount, 0);
+  const next = [1, 2, 3].map(i => { const ym = addMonths(curYm, i); return {ym, inst: all.filter(p => p.ym === ym && p.n > 1).reduce((s, p) => s + p.amount, 0), fix: fixAt(ym)}; });
+  return (authError ? `<div class="card" style="border-color:var(--bad)"><b class="bad">Não consegui salvar no GitHub</b><div class="small mute">O token pode ter vencido ou sido apagado. Seus lançamentos estão guardados neste aparelho.</div><div class="actions"><button onclick="openToken()">Atualizar token</button></div></div>` : '') + monthNav() + `
   <div class="card"><h2>Acerto entre vocês</h2><div>${balTxt}</div>
     ${bal ? `<div class="actions"><button onclick="openSettle(${Math.abs(bal)}, '${bal > 0 ? 'b' : 'a'}')">Registrar acerto (Pix)</button></div>` : ''}
     <div class="small mute" style="margin-top:6px">Conta tudo até este mês, inclusive parcelas já faturadas.</div></div>
@@ -279,9 +288,14 @@ function vHome(){
     <div class="row"><span>Gastos do mês</span><b>${brl(tot)}</b></div>
     <div class="row"><span><span class="dot a"></span>Parte de ${esc(pname('a'))}</span><span>${brl(sa)}</span></div>
     <div class="row"><span><span class="dot b"></span>Parte de ${esc(pname('b'))}</span><span>${brl(sb)}</span></div>
+    <div class="row"><span class="mute small">Pago por ${esc(pname('a'))} / ${esc(pname('b'))}</span><span class="small">${brl(paidA)} / ${brl(paidB)}</span></div>
     <div class="row"><span>Sobra ${esc(pname('a'))}</span><b class="${ia - sa < 0 ? 'bad' : 'ok'}">${brl(ia - sa)}</b></div>
     <div class="row"><span>Sobra ${esc(pname('b'))}</span><b class="${ib - sb < 0 ? 'bad' : 'ok'}">${brl(ib - sb)}</b></div>
+    ${saved ? `<div class="row"><span>🐷 Guardado no mês</span><b class="ok">${brl(saved)}</b></div>` : ''}
   </div>
+  ${next.some(n => n.inst) ? `<div class="card"><h2>Já comprometido nos próximos meses</h2>
+    ${next.map(n => `<div class="row"><div><div>${monthName(n.ym).split(' ')[0]}</div><div class="small mute">parcelas ${brl(n.inst)} · fixas ${brl(n.fix)}</div></div><b>${brl(n.inst + n.fix)}</b></div>`).join('')}
+    <div class="small mute" style="margin-top:6px">Ajuda a decidir antes de uma nova compra parcelada.</div></div>` : ''}
   <div class="card"><h2>Fixas pendentes (${pend.length})</h2>
     ${pend.length ? pend.map(f => `<div class="row"><div><div>${catOf(f.category).icon} ${esc(f.desc)}</div><div class="small mute">vence dia ${f.dueDay} · ${brl(f.amount)}</div></div><button class="sm" onclick="openPayFixed('${f.id}')">Paguei</button></div>`).join('')
       : `<div class="empty">${d.fixed.length ? 'Todas as fixas deste mês estão pagas ✅' : 'Nenhuma despesa fixa cadastrada.'}</div>`}
@@ -299,10 +313,22 @@ function txRow(p){
     <div class="small mute"><span class="dot ${t.payer}"></span>${esc(pname(t.payer))} · ${card ? '💳 ' + esc(card.name) : esc(t.method || '')} · ${splitTxt}</div></div>
     <div style="text-align:right"><b>${brl(p.amount)}</b><div class="small mute">${fmtDate(t.date)}</div></div></div>`;
 }
+let fQ = '', fP = '';
+function txList(){
+  const q = fQ.toLowerCase();
+  const ps = allParts().filter(p => p.ym === curYm && (!fP || p.tx.payer === fP) &&
+    (!q || (p.tx.desc || '').toLowerCase().includes(q) || catOf(p.tx.category).name.toLowerCase().includes(q))).sort((x, y) => y.tx.date.localeCompare(x.tx.date));
+  const tot = ps.reduce((s, p) => s + p.amount, 0);
+  return `<div class="row" style="padding-top:0"><span class="small mute">${ps.length} lançamento(s)</span><b>${brl(tot)}</b></div>` +
+    (ps.length ? ps.map(txRow).join('') : `<div class="empty">${fQ || fP ? 'Nada encontrado.' : 'Nada lançado neste mês. Toque no + para começar.'}</div>`);
+}
+function setFP(v){ fP = v; render(); }
 function vExtrato(){
-  const ps = allParts().filter(p => p.ym === curYm).sort((x, y) => y.tx.date.localeCompare(x.tx.date));
   const st = D().settlements.filter(s => ymOf(s.date) === curYm);
-  return monthNav() + `<div class="card"><h2>Lançamentos (${ps.length})</h2>${ps.length ? ps.map(txRow).join('') : '<div class="empty">Nada lançado neste mês. Toque no + para começar.</div>'}
+  return monthNav() + `<div class="card"><h2>Lançamentos</h2>
+    <input id="fq" placeholder="🔎 Buscar descrição ou categoria" value="${esc(fQ)}" oninput="fQ=this.value;$('#txList').innerHTML=txList()" style="margin-bottom:8px">
+    <div class="seg" style="margin-bottom:8px">${[['', 'Todos'], ['a', esc(pname('a'))], ['b', esc(pname('b'))]].map(([v, l]) => `<button class="chip ${fP === v ? 'on' : ''}" onclick="setFP('${v}')">${l}</button>`).join('')}</div>
+    <div id="txList">${txList()}</div>
     <div class="small mute" style="margin-top:8px">Compras no cartão aparecem no mês da fatura.</div></div>
   ${st.length ? `<div class="card"><h2>Acertos</h2>${st.map(s => `<div class="row"><span>${fmtDate(s.date)} · ${esc(pname(s.from))} → ${esc(pname(s.to))}</span><span><b>${brl(s.amount)}</b> <button class="danger sm" onclick="if(confirm('Apagar este acerto?'))dispatch('delSettle',{id:'${s.id}'})">✕</button></span></div>`).join('')}</div>` : ''}`;
 }
@@ -352,12 +378,14 @@ function vAjustes(){
   <div class="card"><h2>Cartões</h2>
     ${d.cards.map(c => `<div class="row" onclick="openCard('${c.id}')"><span><span class="dot ${c.owner}"></span>${esc(c.name)}</span><span class="small mute">fecha ${c.closingDay} · vence ${c.dueDay} ›</span></div>`).join('') || '<div class="empty">Nenhum cartão.</div>'}
     <div class="actions"><button onclick="openCard()">+ Cartão</button></div></div>
-  <div class="card"><h2>Categorias</h2><div class="chips">${d.categories.map(c => `<span class="chip">${c.icon} ${esc(c.name)}</span>`).join('')}</div>
+  <div class="card"><h2>Categorias</h2><div class="chips">${d.categories.map(c => `<span class="chip">${esc(c.icon)} ${esc(c.name)}</span>`).join('')}</div>
     <div class="actions"><button class="ghost" onclick="addCat()">+ Categoria</button></div></div>
   <div class="card"><h2>Conexão</h2>
     ${cfg.demo ? '<div>Você está no <b>modo demonstração</b> (dados só neste aparelho).</div>' : `<div class="small">Repositório: <b>${esc(cfg.owner)}/${esc(cfg.repo)}</b> · arquivo <b>${esc(cfg.path)}</b></div>`}
     <div class="actions"><button class="ghost" onclick="sync(true)">Sincronizar agora</button><button class="ghost" onclick="exportJson()">Baixar backup</button></div>
-    <div class="actions"><button class="danger" onclick="if(confirm('Desconectar este aparelho? Os dados no GitHub continuam lá.')){localStorage.clear();location.reload()}">Desconectar</button></div></div>`;
+    ${cfg.demo ? '' : '<div class="actions"><button class="ghost" onclick="openToken()">Trocar token</button></div>'}
+    <div class="actions"><button class="danger" onclick="disconnect()">Desconectar</button></div>
+    <div class="small mute" style="margin-top:8px">Dica: o token vence na data que você escolheu no GitHub. Quando vencer, gere outro e use "Trocar token". Nada se perde.</div></div>`;
 }
 
 function renderSetup(){
@@ -383,6 +411,16 @@ async function connect(){
 function startDemo(){
   cfg = {demo:true, me:'a'}; saveCfg(); base = demoData(); pending = []; persist(); recompute(); start(); setSync('modo demo');
 }
+function disconnect(){
+  const msg = pending.length ? `ATENÇÃO: ${pending.length} lançamento(s) ainda não foram salvos no GitHub e serão perdidos. Desconectar mesmo assim?` : 'Desconectar este aparelho? Os dados no GitHub continuam lá.';
+  if (confirm(msg)){ localStorage.clear(); location.reload(); }
+}
+function openToken(){
+  openSheet(`<h3>Trocar token</h3><label>Novo token (fine-grained)</label><input id="t_token" type="password" placeholder="github_pat_..." autocapitalize="off">
+    <div class="note">Os lançamentos pendentes neste aparelho são mantidos e enviados com o novo token.</div>
+    <div class="actions"><button onclick="saveToken()">Salvar</button></div>`);
+}
+function saveToken(){ const t = $('#t_token').value.trim(); if (!t) return toast('Cole o token'); cfg.token = t; saveCfg(); closeSheet(); sync(true); }
 function saveCfg(){ localStorage.setItem('cfg', JSON.stringify(cfg)); }
 function start(){ $('#nav').style.display = ''; render(); }
 function exportJson(){ const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(D(), null, 1)], {type:'application/json'})); a.download = `financas-backup-${today()}.json`; a.click(); }
@@ -393,6 +431,7 @@ function closeSheet(){ $('#sheet').classList.remove('open'); }
 function chips(name, opts, val){ return `<div class="chips" data-name="${name}">${opts.map(([v, l]) => `<button type="button" class="chip ${v === val ? 'on' : ''}" data-v="${v}" onclick="pick(this)">${l}</button>`).join('')}</div>`; }
 function seg(name, opts, val){ return chips(name, opts, val).replace('class="chips"', 'class="seg"'); }
 function pick(el){ el.parentNode.querySelectorAll('.chip').forEach(c => c.classList.remove('on')); el.classList.add('on'); el.parentNode.dispatchEvent(new Event('change')); }
+function setChip(name, v){ const el = document.querySelector(`[data-name="${name}"] .chip[data-v="${v}"]`); if (el) pick(el); }
 const val = name => document.querySelector(`[data-name="${name}"] .chip.on`)?.dataset.v;
 const splitOpts = () => [['prop','Proporcional'],['half','Meio a meio'],['a','Só ' + esc(pname('a'))],['b','Só ' + esc(pname('b'))]];
 const whoOpts = () => [['a', esc(pname('a'))], ['b', esc(pname('b'))]];
@@ -414,8 +453,9 @@ function openTx(id, preset){
   window._txExtra = !id && preset?.fixedId ? {fixedId: preset.fixedId, fixedYm: preset.fixedYm} : {};
   openSheet(`<h3>${id ? 'Editar lançamento' : 'Novo gasto'}</h3>
     <input class="money" id="f_amount" inputmode="decimal" placeholder="R$ 0,00" value="${centsToInput(t.amount)}">
-    <label>Descrição</label><input id="f_desc" value="${esc(t.desc || '')}" placeholder="ex: Mercado do mês">
-    <label>Categoria</label>${chips('cat', D().categories.map(c => [c.id, c.icon + ' ' + esc(c.name)]), t.category)}
+    <label>Descrição</label><input id="f_desc" list="descs" value="${esc(t.desc || '')}" placeholder="ex: Mercado do mês" autocomplete="off">
+    <datalist id="descs">${[...new Set(D().tx.slice().sort((x, y) => y.date.localeCompare(x.date)).map(x => x.desc).filter(Boolean))].slice(0, 60).map(x => `<option value="${esc(x)}">`).join('')}</datalist>
+    <label>Categoria</label>${chips('cat', D().categories.map(c => [c.id, esc(c.icon) + ' ' + esc(c.name)]), t.category)}
     <label>Quem pagou?</label>${seg('payer', whoOpts(), t.payer)}
     <label>Como pagou?</label><div id="methodBox"></div>
     <div id="instBox"><label>Parcelas</label><select id="f_inst">${Array.from({length: 24}, (_, i) => `<option ${i + 1 === (t.installments || 1) ? 'selected' : ''}>${i + 1}</option>`).join('')}</select></div>
@@ -430,6 +470,11 @@ function openTx(id, preset){
   };
   $('[data-name=payer]').addEventListener('change', () => { refreshMethod(val('method')); hint(); });
   $('[data-name=split]').addEventListener('change', hint); $('#f_amount').addEventListener('input', hint); $('#f_date').addEventListener('change', hint);
+  if (!id) $('#f_desc').addEventListener('change', () => {          // repete categoria/divisão da última vez com essa descrição
+    const q = $('#f_desc').value.trim().toLowerCase(); if (!q) return;
+    const last = D().tx.filter(x => (x.desc || '').toLowerCase() === q).sort((x, y) => y.date.localeCompare(x.date))[0];
+    if (last){ setChip('cat', last.category); setChip('split', last.split); }
+  });
   hint(); if (!id) setTimeout(() => $('#f_amount').focus(), 100);
 }
 function saveTx(id){
@@ -451,7 +496,7 @@ function openFixed(id){
     <input class="money" id="x_amount" inputmode="decimal" placeholder="R$ 0,00" value="${centsToInput(f.amount)}">
     <div class="small mute" style="text-align:center">Valor esperado (pode ajustar na hora de pagar)</div>
     <label>Descrição</label><input id="x_desc" value="${esc(f.desc || '')}" placeholder="ex: Aluguel">
-    <label>Categoria</label>${chips('xcat', D().categories.map(c => [c.id, c.icon + ' ' + esc(c.name)]), f.category)}
+    <label>Categoria</label>${chips('xcat', D().categories.map(c => [c.id, esc(c.icon) + ' ' + esc(c.name)]), f.category)}
     <label>Quem costuma pagar?</label>${seg('xpayer', whoOpts(), f.payer)}
     <label>De quem é esse gasto?</label>${chips('xsplit', splitOpts(), f.split)}
     <div class="grid2"><div><label>Dia do vencimento</label><input id="x_due" type="number" min="1" max="31" value="${f.dueDay}"></div>
@@ -475,8 +520,8 @@ function openCard(id){
     <label>Dono do cartão</label>${seg('cowner', whoOpts(), c.owner)}
     <div class="grid2"><div><label>Dia que fecha</label><input id="c_close" type="number" min="1" max="31" value="${c.closingDay}"></div>
     <div><label>Dia que vence</label><input id="c_due" type="number" min="1" max="31" value="${c.dueDay}"></div></div>
-    <div class="note">Compras feitas a partir do dia do fechamento entram na fatura do mês seguinte.</div>
-    <div class="actions">${id ? `<button class="danger" onclick="if(confirm('Apagar o cartão?')){dispatch('delCard',{id:'${id}'});closeSheet()}">Apagar</button>` : ''}<button onclick="saveCard('${id || ''}')">Salvar</button></div>`);
+    <div class="note">Compras feitas a partir do dia do fechamento vão para a fatura seguinte. Cada fatura aparece no mês em que <b>vence</b>.</div>
+    <div class="actions">${id ? `<button class="danger" onclick="if(confirm(D().tx.some(t => t.card === '${id}') ? 'Este cartão tem compras lançadas. Elas continuam, mas deixam de aparecer na fatura. Apagar mesmo assim?' : 'Apagar o cartão?')){dispatch('delCard',{id:'${id}'});closeSheet()}">Apagar</button>` : ''}<button onclick="saveCard('${id || ''}')">Salvar</button></div>`);
 }
 function saveCard(id){
   const name = $('#c_name').value.trim(); if (!name) return toast('Dê um nome ao cartão');
