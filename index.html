@@ -48,7 +48,12 @@ nav button span{font-size:20px}
 nav button.on{color:var(--pri)}
 #fab{position:fixed;right:18px;bottom:calc(84px + env(safe-area-inset-bottom));width:58px;height:58px;border-radius:50%;font-size:30px;padding:0;box-shadow:0 6px 18px rgba(0,0,0,.25);z-index:7}
 .bar{height:8px;background:var(--line);border-radius:9px;overflow:hidden;margin-top:4px}
-.bar i{display:block;height:100%;background:var(--pri)}
+.bar{position:relative}
+.bar i{display:block;height:100%;background:var(--pri);border-radius:9px}
+.bar i.warn{background:#f59e0b}.bar i.bad{background:var(--bad)}
+.bar b{position:absolute;top:0;bottom:0;width:2px;background:var(--ink);opacity:.45}
+.warn{color:#d97706}:root[data-theme=dark] .warn{color:#fbbf24}
+.catrow{padding:8px 0;cursor:pointer}.catrow+.catrow{border-top:1px solid var(--line)}
 .split{display:flex;height:10px;border-radius:9px;overflow:hidden;margin:8px 0}
 .split i:first-child{background:var(--a)}.split i:last-child{background:var(--b)}
 /* sheet */
@@ -95,7 +100,7 @@ input.money{font-size:28px;font-weight:700;text-align:center}
 
 <script>
 /* ================= utilidades ================= */
-const APP_VERSION = '2026.12.09-7';
+const APP_VERSION = '2026.12.09-8';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -122,13 +127,13 @@ const DEFAULT_CATS = [
 
 function emptyData(){
   return {version:1, people:{a:{name:'Pessoa A'}, b:{name:'Pessoa B'}}, incomes:[], categories:DEFAULT_CATS,
-          cards:[], fixed:[], tx:[], settlements:[], savings:[]};
+          cards:[], fixed:[], tx:[], settlements:[], savings:[], budgets:{}};
 }
 
 /* Toda alteração é uma "operação". Elas ficam numa fila (funciona offline)
    e são reaplicadas sobre a versão mais recente do GitHub antes de salvar. */
 function applyOp(d, op){
-  d = structuredClone(d); const p = op.p;
+  d = structuredClone(d); const p = op.p; d.budgets = d.budgets || {};
   const up = (list, item) => { const i = d[list].findIndex(x => x.id === item.id); i >= 0 ? d[list][i] = item : d[list].push(item); };
   const del = (list, id) => d[list] = d[list].filter(x => x.id !== id);
   switch (op.t){
@@ -140,6 +145,8 @@ function applyOp(d, op){
     case 'settle': up('settlements', p); break;  case 'delSettle': del('settlements', p.id); break;
     case 'saving': up('savings', p); break;      case 'delSaving': del('savings', p.id); break;
     case 'cat': up('categories', p); break;
+    case 'delCat': del('categories', p.id); if (d.budgets) delete d.budgets[p.id]; break;
+    case 'budgets': d.budgets = {...p}; break;
   }
   return d;
 }
@@ -283,6 +290,7 @@ function vHome(){
     ${bal ? `<div class="actions"><button onclick="openSettle(${Math.abs(bal)}, '${bal > 0 ? 'b' : 'a'}')">Registrar acerto (Pix)</button></div>` : ''}
     <div class="small mute" style="margin-top:6px">Conta tudo até este mês, inclusive parcelas já faturadas.</div></div>
   ${noIncome ? `<div class="card"><h2>Comece aqui</h2>Cadastre o salário de vocês em <b>Ajustes → Rendas</b> para a divisão proporcional funcionar.<div class="actions"><button onclick="tab='ajustes';render()">Ir para Ajustes</button></div></div>` : ''}
+  ${vBudgetAlert(curYm)}
   <div class="card"><h2>Resumo do mês</h2>
     <div class="grid2">
       <div class="tile"><div class="small mute"><span class="dot a"></span>${esc(pname('a'))}</div><div><b>${brl(ia)}</b> <span class="small mute">${Math.round(ra * 100)}%</span></div></div>
@@ -304,9 +312,7 @@ function vHome(){
     ${pend.length ? pend.map(f => `<div class="row"><div><div>${catOf(f.category).icon} ${esc(f.desc)}</div><div class="small mute">vence dia ${f.dueDay} · ${brl(f.amount)}</div></div><button class="sm" onclick="openPayFixed('${f.id}')">Paguei</button></div>`).join('')
       : `<div class="empty">${d.fixed.length ? 'Todas as fixas deste mês estão pagas ✅' : 'Nenhuma despesa fixa cadastrada.'}</div>`}
   </div>
-  <div class="card"><h2>Por categoria</h2>
-    ${cats.length ? cats.map(([c, v]) => `<div style="padding:5px 0"><div class="row" style="padding:0"><span>${catOf(c).icon} ${esc(catOf(c).name)}</span><span>${brl(v)}</span></div><div class="bar"><i style="width:${v / max * 100}%"></i></div></div>`).join('') : '<div class="empty">Sem gastos neste mês.</div>'}
-  </div>`;
+  ${vCatCard(curYm)}`;
 }
 
 function txRow(p){
@@ -317,14 +323,14 @@ function txRow(p){
     <div class="small mute"><span class="dot ${t.payer}"></span>${esc(pname(t.payer))} · ${card ? '💳 ' + esc(card.name) : esc(t.method || '')} · ${splitTxt}</div></div>
     <div style="text-align:right"><b>${brl(p.amount)}</b><div class="small mute">${fmtDate(t.date)}</div></div></div>`;
 }
-let fQ = '', fP = '';
+let fQ = '', fP = '', fC = '';
 function txList(){
   const q = fQ.toLowerCase();
-  const ps = allParts().filter(p => p.ym === curYm && (!fP || p.tx.payer === fP) &&
+  const ps = allParts().filter(p => p.ym === curYm && (!fP || p.tx.payer === fP) && (!fC || p.tx.category === fC) &&
     (!q || (p.tx.desc || '').toLowerCase().includes(q) || catOf(p.tx.category).name.toLowerCase().includes(q))).sort((x, y) => y.tx.date.localeCompare(x.tx.date));
   const tot = ps.reduce((s, p) => s + p.amount, 0);
   return `<div class="row" style="padding-top:0"><span class="small mute">${ps.length} lançamento(s)</span><b>${brl(tot)}</b></div>` +
-    (ps.length ? ps.map(txRow).join('') : `<div class="empty">${fQ || fP ? 'Nada encontrado.' : 'Nada lançado neste mês. Toque no + para começar.'}</div>`);
+    (ps.length ? ps.map(txRow).join('') : `<div class="empty">${fQ || fP || fC ? 'Nada encontrado.' : 'Nada lançado neste mês. Toque no + para começar.'}</div>`);
 }
 function setFP(v){ fP = v; render(); }
 function vExtrato(){
@@ -332,6 +338,8 @@ function vExtrato(){
   return monthNav() + `<div class="card"><h2>Lançamentos</h2>
     <input id="fq" placeholder="🔎 Buscar descrição ou categoria" value="${esc(fQ)}" oninput="fQ=this.value;$('#txList').innerHTML=txList()" style="margin-bottom:8px">
     <div class="seg" style="margin-bottom:8px">${[['', 'Todos'], ['a', esc(pname('a'))], ['b', esc(pname('b'))]].map(([v, l]) => `<button class="chip ${fP === v ? 'on' : ''}" onclick="setFP('${v}')">${l}</button>`).join('')}</div>
+    <select onchange="fC=this.value;render()" style="margin-bottom:8px"><option value="">Todas as categorias</option>${D().categories.map(c => `<option value="${esc(c.id)}" ${fC === c.id ? 'selected' : ''}>${esc(c.icon)} ${esc(c.name)}</option>`).join('')}</select>
+    ${fC && (D().budgets || {})[fC] ? (() => { const r = budgetRows(curYm).find(x => x.id === fC) || {id: fC, spent: 0, limit: D().budgets[fC], pct: 0}; return `<div style="margin-bottom:8px">${catRow(r, monthPace(curYm)).replace(/onclick="[^"]*"/, '')}</div>`; })() : ''}
     <div id="txList">${txList()}</div>
     <div class="small mute" style="margin-top:8px">Compras no cartão aparecem no mês da fatura.</div></div>
   ${st.length ? `<div class="card"><h2>Acertos</h2>${st.map(s => `<div class="row"><span>${fmtDate(s.date)} · ${esc(pname(s.from))} → ${esc(pname(s.to))}</span><span><b>${brl(s.amount)}</b> <button class="danger sm" onclick="if(confirm('Apagar este acerto?'))dispatch('delSettle',{id:'${s.id}'})">✕</button></span></div>`).join('')}</div>` : ''}`;
@@ -385,8 +393,9 @@ function vAjustes(){
   <div class="card"><h2>Cartões</h2>
     ${d.cards.map(c => `<div class="row" onclick="openCard('${c.id}')"><span><span class="dot ${c.owner}"></span>${esc(c.name)}</span><span class="small mute">fecha ${c.closingDay} · vence ${c.dueDay} ›</span></div>`).join('') || '<div class="empty">Nenhum cartão.</div>'}
     <div class="actions"><button onclick="openCard()">+ Cartão</button></div></div>
-  <div class="card"><h2>Categorias</h2><div class="chips">${d.categories.map(c => `<span class="chip">${esc(c.icon)} ${esc(c.name)}</span>`).join('')}</div>
-    <div class="actions"><button class="ghost" onclick="addCat()">+ Categoria</button></div></div>
+  <div class="card"><h2>Categorias e limites</h2>
+    ${d.categories.map(c => `<div class="row" onclick="openCat('${c.id}')"><span>${esc(c.icon)} ${esc(c.name)}</span><span class="small mute">${(d.budgets || {})[c.id] ? 'limite ' + brl(d.budgets[c.id]) : 'sem limite'} ›</span></div>`).join('')}
+    <div class="actions"><button class="ghost" onclick="openCat()">+ Categoria</button><button class="ghost" onclick="openBudgets()">Editar limites</button></div></div>
   <div class="card"><h2>Conexão</h2>
     ${cfg.demo ? '<div>Você está no <b>modo demonstração</b> (dados só neste aparelho).</div>' : `<div class="small">Repositório: <b>${esc(cfg.owner)}/${esc(cfg.repo)}</b> · arquivo <b>${esc(cfg.path)}</b></div>`}
     <div class="actions"><button class="ghost" onclick="sync(true)">Sincronizar agora</button><button class="ghost" onclick="exportJson()">Baixar backup</button></div>
@@ -503,7 +512,9 @@ function saveTx(id){
   dispatch('tx', {...old, id: id || uid(), amount, desc: $('#f_desc').value.trim(), category: val('cat'), payer: val('payer'), split: val('split'),
     date: $('#f_date').value || today(), method: isCard ? 'Cartão' : m, card: isCard ? m.slice(5) : null, installments: isCard ? Number($('#f_inst').value) : 1});
   if (!id && window._notifId && isAndroidApp){ Android.removePending(window._notifId); window._notifId = null; }
-  closeSheet(); toast(old.fixedId && !id ? 'Conta marcada como paga' : 'Lançamento salvo');
+  closeSheet();
+  const firstYm = parts(D().tx.find(t => t.id === (id || D().tx[D().tx.length - 1].id)) || {date: today(), amount: 0})[0]?.ym || ymOf(today());
+  if (!budgetToast(val('cat') || old.category, firstYm)) toast(old.fixedId && !id ? 'Conta marcada como paga' : 'Lançamento salvo');
 }
 
 function openPayFixed(fid){
@@ -595,11 +606,77 @@ function saveSaving(sign){
   dispatch('saving', {id: uid(), owner: val('sowner'), amount: sign * amount, note: $('#v_note').value.trim(), date: $('#v_date').value || today()});
   closeSheet(); toast('Reserva atualizada');
 }
-function addCat(){
-  const name = prompt('Nome da categoria'); if (!name) return;
-  const icon = prompt('Um emoji para ela', '🏷️') || '🏷️';
-  dispatch('cat', {id: uid(), name: name.trim(), icon: icon.trim()});
+
+/* ================= limites por categoria ================= */
+function catSpend(ym){ const m = {}; allParts().filter(p => p.ym === ym).forEach(p => m[p.tx.category] = (m[p.tx.category] || 0) + p.amount); return m; }
+function budgetRows(ym){
+  const sp = catSpend(ym), b = D().budgets || {};
+  const ids = [...new Set([...Object.keys(sp), ...Object.keys(b).filter(k => b[k] > 0)])];
+  return ids.map(id => ({id, spent: sp[id] || 0, limit: b[id] || 0, pct: b[id] ? (sp[id] || 0) / b[id] : null}))
+    .sort((x, y) => (y.pct ?? -1) - (x.pct ?? -1) || y.spent - x.spent);
 }
+const lvl = pct => pct == null ? '' : pct >= 1 ? 'bad' : pct >= .8 ? 'warn' : '';
+function monthPace(ym){ const now = today(); if (ymOf(now) !== ym) return null; const [y, m] = ym.split('-').map(Number); return Number(now.slice(8)) / new Date(y, m, 0).getDate(); }
+function catRow(r, pace){
+  const c = catOf(r.id), maxBar = r.limit ? 1 : null;
+  const w = r.limit ? Math.min(r.pct, 1) * 100 : 100;
+  const info = r.limit ? (r.pct >= 1 ? `<span class="bad">passou ${brl(r.spent - r.limit)}</span>` : `restam ${brl(r.limit - r.spent)}`) + ` · ${Math.round(r.pct * 100)}% de ${brl(r.limit)}` : 'sem limite';
+  return `<div class="catrow" onclick="goCat('${r.id}')"><div class="row" style="padding:0"><span>${c.icon} ${esc(c.name)}</span><b class="${lvl(r.pct)}">${brl(r.spent)}</b></div>
+    ${r.limit ? `<div class="bar"><i class="${lvl(r.pct)}" style="width:${w}%"></i>${pace != null ? `<b style="left:${pace * 100}%"></b>` : ''}</div>` : ''}
+    <div class="small mute" style="margin-top:3px">${info}</div></div>`;
+}
+function vBudgetAlert(ym){
+  const hot = budgetRows(ym).filter(r => r.pct != null && r.pct >= .8);
+  if (!hot.length) return '';
+  return `<div class="card" style="border-color:${hot.some(r => r.pct >= 1) ? 'var(--bad)' : '#f59e0b'}"><h2>⚠️ Atenção aos limites</h2>
+    ${hot.map(r => `<div class="row" onclick="goCat('${r.id}')"><span>${catOf(r.id).icon} ${esc(catOf(r.id).name)}</span><span class="${lvl(r.pct)}"><b>${Math.round(r.pct * 100)}%</b> · ${r.pct >= 1 ? 'passou ' + brl(r.spent - r.limit) : 'restam ' + brl(r.limit - r.spent)}</span></div>`).join('')}</div>`;
+}
+function vCatCard(ym){
+  const rows = budgetRows(ym), pace = monthPace(ym), b = D().budgets || {};
+  const totLim = Object.values(b).reduce((s, v) => s + v, 0), totSp = rows.filter(r => r.limit).reduce((s, r) => s + r.spent, 0);
+  return `<div class="card"><h2>Gastos por categoria</h2>
+    ${totLim ? `<div class="row" style="padding-top:0"><span class="small mute">Categorias com limite</span><span class="small"><b class="${lvl(totSp / totLim)}">${brl(totSp)}</b> de ${brl(totLim)}</span></div>` : ''}
+    ${rows.length ? rows.map(r => catRow(r, pace)).join('') : '<div class="empty">Sem gastos neste mês.</div>'}
+    ${pace != null && totLim ? '<div class="small mute" style="margin-top:6px">A marquinha na barra mostra onde vocês deveriam estar hoje para fechar o mês dentro do limite.</div>' : ''}
+    <div class="actions"><button class="ghost" onclick="openBudgets()">${totLim ? 'Ajustar limites' : 'Definir limites mensais'}</button></div></div>`;
+}
+function goCat(id){ fC = id; fQ = ''; tab = 'extrato'; render(); scrollTo(0, 0); }
+function openBudgets(){
+  const b = D().budgets || {};
+  openSheet(`<h3>Limites mensais por categoria</h3>
+    <div class="small mute">Deixe em branco para não ter limite. Vale para todos os meses e conta os gastos dos dois.</div>
+    ${D().categories.map(c => `<div class="row"><span>${esc(c.icon)} ${esc(c.name)}</span><input data-bud="${esc(c.id)}" inputmode="decimal" placeholder="sem limite" value="${centsToInput(b[c.id])}" style="width:130px;text-align:right"></div>`).join('')}
+    <div class="actions"><button onclick="saveBudgets()">Salvar limites</button></div>`);
+}
+function saveBudgets(){
+  const m = {}; document.querySelectorAll('[data-bud]').forEach(i => { const v = parseMoney(i.value); if (v > 0) m[i.dataset.bud] = v; });
+  dispatch('budgets', m); closeSheet(); toast('Limites salvos');
+}
+function budgetToast(cat, ym){
+  const lim = (D().budgets || {})[cat]; if (!lim) return false;
+  const pct = (catSpend(ym)[cat] || 0) / lim; if (pct < .8) return false;
+  toast(`${pct >= 1 ? '🚨' : '⚠️'} ${catOf(cat).name}: ${Math.round(pct * 100)}% do limite de ${monthName(ym).split(' ')[0].toLowerCase()}`);
+  return true;
+}
+function openCat(id){
+  const c = id ? D().categories.find(x => x.id === id) : {icon: '🏷️', name: ''};
+  const used = id && (D().tx.some(t => t.category === id) || D().fixed.some(f => f.category === id));
+  openSheet(`<h3>${id ? 'Editar' : 'Nova'} categoria</h3>
+    <div class="grid2" style="grid-template-columns:80px 1fr"><div><label>Ícone</label><input id="k_icon" value="${esc(c.icon)}" style="text-align:center;font-size:22px"></div>
+    <div><label>Nome</label><input id="k_name" value="${esc(c.name)}" placeholder="ex: Academia"></div></div>
+    <label>Limite mensal (opcional)</label><input id="k_lim" class="money" inputmode="decimal" placeholder="sem limite" value="${centsToInput((D().budgets || {})[id])}">
+    <div class="actions">${id ? `<button class="danger" onclick="${used ? "toast('Essa categoria tem lançamentos; renomeie em vez de apagar')" : `if(confirm('Apagar categoria?')){dispatch('delCat',{id:'${id}'});closeSheet()}`}">Apagar</button>` : ''}<button onclick="saveCat('${id || ''}')">Salvar</button></div>`);
+}
+function saveCat(id){
+  const name = $('#k_name').value.trim(); if (!name) return toast('Dê um nome');
+  const cid = id || uid();
+  dispatch('cat', {id: cid, name, icon: $('#k_icon').value.trim() || '🏷️'});
+  const b = {...(D().budgets || {})}, v = parseMoney($('#k_lim').value);
+  if (v > 0) b[cid] = v; else delete b[cid];
+  if (JSON.stringify(b) !== JSON.stringify(D().budgets || {})) dispatch('budgets', b);
+  closeSheet(); toast('Categoria salva');
+}
+
 
 /* ================= leitura de notificação / print ================= */
 const CAT_RULES = [
@@ -846,6 +923,7 @@ function demoData(){
     {id:'t3', amount:240000, desc:'Geladeira nova', category:'compras', payer:'a', split:'prop', date:`${prev}-20`, method:'Cartão', card:'c1', installments:10},
     {id:'t4', amount:8990, desc:'Pizza sexta', category:'comida', payer:'b', split:'half', date:day(1), method:'Cartão', card:'c2', installments:1},
     {id:'t5', amount:15000, desc:'Tênis', category:'compras', payer:'a', split:'a', date:day(1), method:'Cartão', card:'c1', installments:3}];
+  d.budgets = {mercado: 80000, comida: 10000, compras: 40000, lazer: 30000};
   d.savings = [{id:'s1', owner:'a', amount:150000, note:'Reserva', date:`${prev}-10`}, {id:'s2', owner:'b', amount:90000, note:'Reserva', date:`${prev}-10`},
                {id:'s3', owner:'joint', amount:200000, note:'Viagem de férias', date:`${prev}-28`}];
   return d;
