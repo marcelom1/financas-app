@@ -100,7 +100,7 @@ input.money{font-size:28px;font-weight:700;text-align:center}
 
 <script>
 /* ================= utilidades ================= */
-const APP_VERSION = '2026.12.09-11';
+const APP_VERSION = '2026.12.09-12';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -717,7 +717,7 @@ function vCatCard(ym){
     ${totLim ? `<div class="row" style="padding-top:0"><span class="small mute">Categorias com limite</span><span class="small"><b class="${lvl(totSp / totLim)}">${brl(totSp)}</b> de ${brl(totLim)}</span></div>` : ''}
     ${rows.length ? rows.map(r => catRow(r, pace)).join('') : '<div class="empty">Sem gastos neste mês.</div>'}
     ${pace != null && totLim ? '<div class="small mute" style="margin-top:6px">A marquinha na barra mostra onde vocês deveriam estar hoje para fechar o mês dentro do limite.</div>' : ''}
-    <div class="actions"><button class="ghost" onclick="openBudgets()">${totLim ? 'Ajustar limites' : 'Definir limites mensais'}</button></div></div>`;
+    <div class="actions"><button class="ghost" onclick="openBudgets()">${totLim ? 'Ajustar limites' : 'Definir limites'}</button><button class="ghost" onclick="mQ='';openMerchants()">🏷️ Estabelecimentos</button></div></div>`;
 }
 function goCat(id){ fC = id; fQ = ''; tab = 'extrato'; render(); scrollTo(0, 0); }
 function openBudgets(){
