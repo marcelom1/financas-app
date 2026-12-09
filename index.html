@@ -121,7 +121,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.09-22';
+const APP_VERSION = '2026.12.09-23';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -219,7 +219,17 @@ let view = null;                                                     // base + p
 const D = () => view;
 
 function recompute(){ let d = base || emptyData(); for (const op of pending) d = applyOp(d, op); view = d; }
-function persist(){ localStorage.setItem('base', JSON.stringify(base)); localStorage.setItem('pending', JSON.stringify(pending)); sha ? localStorage.setItem('sha', sha) : localStorage.removeItem('sha'); }
+/* cópia de segurança no app Android (para o "Reparar app" não perder conexão, PIN, preferências e pendentes) */
+const BACKUP_KEYS = ['cfg', 'pending', 'lock', 'theme', 'defSplit', 'remind', 'autoLaunch', 'notifIgnored', 'notifRestored', 'autoLaunched', 'closingSeen'];
+let _bkT = null;
+function nativeBackup(){
+  if (!window.Android || typeof Android.backup !== 'function' || BG) return;
+  clearTimeout(_bkT); _bkT = setTimeout(() => { try{
+    const o = {}; BACKUP_KEYS.forEach(k => { const v = localStorage.getItem(k); if (v != null) o[k] = v; });
+    Android.backup(JSON.stringify(o));
+  }catch(e){} }, 400);
+}
+function persist(){ nativeBackup(); localStorage.setItem('base', JSON.stringify(base)); localStorage.setItem('pending', JSON.stringify(pending)); sha ? localStorage.setItem('sha', sha) : localStorage.removeItem('sha'); }
 function setSync(s){ $('#sync').textContent = s; }
 
 function b64encode(str){ const bytes = new TextEncoder().encode(str); let bin = ''; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(bin); }
@@ -527,7 +537,7 @@ function setTheme(t){
   document.querySelector('meta[name=theme-color]').content = dark ? '#0b1110' : '#0f766e';
   if (view) render();
 }
-function saveCfg(){ localStorage.setItem('cfg', JSON.stringify(cfg)); }
+function saveCfg(){ nativeBackup(); localStorage.setItem('cfg', JSON.stringify(cfg)); }
 function start(){ $('#nav').style.display = ''; render(); if (isAndroidApp) setTimeout(() => checkAppUpdate(true), 1500); }
 function exportJson(){ const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(D(), null, 1)], {type:'application/json'})); a.download = `financas-backup-${today()}.json`; a.click(); }
 
@@ -813,7 +823,7 @@ function vClosingCard(){
 
 /* ================= bloqueio do app ================= */
 const lockCfg = () => { try{ return {mode: 'off', after: 30, ...JSON.parse(localStorage.getItem('lock') || '{}')}; }catch(e){ return {mode: 'off', after: 30}; } };
-const saveLock = c => localStorage.setItem('lock', JSON.stringify(c));
+const saveLock = c => { localStorage.setItem('lock', JSON.stringify(c)); nativeBackup(); };
 const canDevice = () => isAndroidApp && typeof Android.canAuth === 'function' && Android.canAuth();
 async function hashPin(t){
   if (window.crypto?.subtle){ const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)); return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join(''); }
@@ -1499,6 +1509,8 @@ document.querySelectorAll('nav button').forEach(b => b.onclick = () => { tab = b
 recompute();
 if (BG){ $('#lock').classList.remove('on'); recompute(); runBackground(); }
 else {
+try{ window.Android && typeof Android.ready === 'function' && Android.ready(); }catch(e){}
+setTimeout(nativeBackup, 1500);
 if (cfg && lockCfg().mode !== 'off') lockNow();
 if (cfg){ start(); setTimeout(handleIncoming, 50); setTimeout(() => autoProcess(), 2500); cfg.demo ? setSync('modo demo') : (setSync(pending.length ? `⚠ ${pending.length} pendente(s)` : '…'), sync()); } else render();
 document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && sync());
