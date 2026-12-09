@@ -110,7 +110,7 @@ input.money{font-size:28px;font-weight:700;text-align:center}
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.09-19';
+const APP_VERSION = '2026.12.09-20';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -177,7 +177,7 @@ function applyOp(d, op){
     }
     case 'budgets': d.budgets = {...p}; break;
     case 'merchant':
-      d.merchants = {...(d.merchants || {}), [p.key]: {name: p.name, category: p.category}};
+      d.merchants = {...(d.merchants || {}), [p.key]: {name: p.name, category: p.category, ...(p.auto !== undefined ? {auto: p.auto} : (d.merchants || {})[p.key]?.auto !== undefined ? {auto: d.merchants[p.key].auto} : {})}};
       if (p.applyAll) d.tx = d.tx.map(t => !t.fixedId && merchantKey(t.desc) === p.key ? {...t, category: p.category} : t);
       break;
     case 'reset':
@@ -187,6 +187,7 @@ function applyOp(d, op){
     case 'extra': up('extras', p); break;
     case 'delExtra': del('extras', p.id); break;
     case 'settings': d.settings = {...d.settings, ...p}; break;
+    case 'merchantAuto': if ((d.merchants || {})[p.key]) d.merchants = {...d.merchants, [p.key]: {...d.merchants[p.key], auto: p.auto}}; break;
     case 'delMerchant': d.merchants = {...(d.merchants || {})}; delete d.merchants[p.key]; break;
   }
   return d;
@@ -925,6 +926,8 @@ function vExtrasCard(ym){
 
 /* ================= lançamento automático (estabelecimentos 📌) ================= */
 const autoOn = () => localStorage.getItem('autoLaunch') !== '0';
+const autoDefault = () => (D().settings || {}).autoDefault !== false;          // padrão para estabelecimentos 📌 sem escolha
+const merchantAuto = m => !!m && (m.auto !== undefined ? m.auto : autoDefault());
 const autoLog = () => lsGet('autoLaunched');
 /* Lança sozinho as compras detectadas cujo estabelecimento tem categoria fixa.
    Não lança: Pix recebido, acerto do casal, possível duplicado, estabelecimento sem categoria fixa. */
@@ -936,7 +939,7 @@ function autoProcess(bg){
     const p = parseNotif(it.text, it.app), date = p.date || new Date(it.time).toLocaleDateString('sv-SE');
     if (!p.amount || p.dir === 'in' || p.partner || !p.desc) continue;
     const key = merchantKey(p.desc), m = ms[key];
-    if (!m || !D().categories.some(c => c.id === m.category)) continue;
+    if (!m || !merchantAuto(m) || !D().categories.some(c => c.id === m.category)) continue;
     if (findDup(p.amount, date)) continue;
     if (!Android.claimPending(it.id)) continue;          // outro processo já pegou esta compra
     const last = D().tx.filter(t => merchantKey(t.desc) === key).sort((x, y) => y.date.localeCompare(x.date))[0];
@@ -956,6 +959,10 @@ function undoAuto(txId){
   if (e.notif) lsSet('notifRestored', [e.notif, ...lsGet('notifRestored').filter(x => x.id !== e.notif.id)]);
   render(); toast('Desfeito. A compra voltou para Compras detectadas');
 }
+function stopAuto(key){
+  const m = (D().merchants || {})[key]; if (!m) return;
+  dispatch('merchantAuto', {key, auto: false}); toast(`${m.name}: as próximas compras vão esperar você`);
+}
 function seenAuto(){ lsSet('autoLaunched', autoLog().map(x => ({...x, seen: true}))); render(); }
 function vAutoCard(){
   const list = autoLog().filter(x => !x.seen && D().tx.some(t => t.id === x.txId));
@@ -964,7 +971,7 @@ function vAutoCard(){
     ${list.slice(0, 8).map(x => { const w = new Date(x.at);
       return `<div class="row"><div style="min-width:0" onclick="openTx('${esc(x.txId)}')"><div><b>${brl(x.amount)}</b> ${esc(x.desc)}</div>
         <div class="small mute">${catOf(x.cat).icon} ${esc(catOf(x.cat).name)} · ${w.toLocaleDateString('pt-BR', {day:'2-digit', month:'2-digit'})} ${w.toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'})}</div></div>
-        <button class="ghost sm" onclick="undoAuto('${esc(x.txId)}')">Desfazer</button></div>`; }).join('')}
+        <span style="display:flex;flex-direction:column;gap:4px"><button class="ghost sm" onclick="undoAuto('${esc(x.txId)}')">Desfazer</button><button class="ghost sm" style="font-size:11px;padding:4px 6px" onclick="stopAuto('${esc(merchantKey(x.desc))}')">Não lançar mais sozinho</button></span></div>`; }).join('')}
     <div class="actions"><button class="ghost sm" onclick="seenAuto()">Ok, conferi</button></div></div>`;
 }
 async function waitSynced(){
@@ -1001,7 +1008,7 @@ function merchantList(){
     const m = map[k] || (map[k] = {key: k, name: titleCase(t.desc.replace(/[\s*#-]+\d+$/, '').trim()), count: 0, total: 0});
     m.count++; m.total += t.amount; m.lastCat = t.category; m.last = t.date;
   });
-  Object.entries(ms).forEach(([k, v]) => { const m = map[k] || (map[k] = {key: k, name: v.name, count: 0, total: 0}); m.name = v.name || m.name; m.setCat = v.category; });
+  Object.entries(ms).forEach(([k, v]) => { const m = map[k] || (map[k] = {key: k, name: v.name, count: 0, total: 0}); m.name = v.name || m.name; m.setCat = v.category; m.auto = merchantAuto(v); });
   return Object.values(map).map(m => ({...m, category: m.setCat || m.lastCat || 'outros', defined: !!m.setCat}));
 }
 const unclassified = () => merchantList().filter(m => !m.defined && m.category === 'outros');
@@ -1014,7 +1021,7 @@ function openMerchants(){
     $('#mList').innerHTML = list.length ? list.map(m => { const c = catOf(m.category), pend = m.category === 'outros' && !m.defined;
       return `<div class="tx" onclick="openMerchant('${esc(m.key)}')"><div class="em">${c.icon}</div><div class="mid"><div>${esc(m.name)}</div>
         <div class="small mute">${m.count} compra(s) · ${brl(m.total)}</div></div>
-        <div style="text-align:right"><div class="small ${pend ? 'warn' : ''}">${pend ? 'classificar' : esc(c.name)}</div><div class="small mute">${m.defined ? '📌 fixo' : pend ? '' : 'aprendido'}</div></div></div>`; }).join('')
+        <div style="text-align:right"><div class="small ${pend ? 'warn' : ''}">${pend ? 'classificar' : esc(c.name)}</div><div class="small mute">${m.defined ? '📌 fixo' + (isAndroidApp ? (m.auto ? ' · ⚡ auto' : ' · ✋ manual') : '') : pend ? '' : 'aprendido'}</div></div></div>`; }).join('')
       : '<div class="empty">Nenhum estabelecimento ainda. Eles aparecem aqui conforme vocês lançam.</div>';
   };
   openSheet(`<h3>Estabelecimentos</h3>
@@ -1029,14 +1036,14 @@ function openMerchant(key){
   openSheet(`<h3>${esc(m.name)}</h3>
     <div class="small mute">${m.count} compra(s) · ${brl(m.total)}${m.last ? ' · última em ' + fmtDate(m.last) : ''}</div>
     <label>Nome para mostrar</label><input id="m_name" value="${esc(m.name)}">
-    ${isAndroidApp && autoOn() ? '<div class="small ok" style="margin-top:6px">📌 Depois de salvar, as próximas compras aqui serão lançadas automaticamente.</div>' : ''}
     <label>Categoria desta empresa</label>${catChips('mcat', m.category)}
+    <label style="display:flex;gap:8px;align-items:flex-start;font-size:14px;color:var(--ink);font-weight:500;margin-top:14px"><input type="checkbox" id="m_auto" ${(m.defined ? m.auto : autoDefault()) ? 'checked' : ''} style="width:auto;margin-top:3px"> <span>⚡ Lançar automaticamente as compras aqui<br><span class="small mute">${isAndroidApp ? (autoOn() ? 'Sem precisar tocar em Lançar, mesmo com o app fechado.' : 'O lançamento automático está desligado neste celular (Ajustes).') : 'Funciona no app Android.'}</span></span></label>
     <label style="display:flex;gap:8px;align-items:center;font-size:14px;color:var(--ink);font-weight:500"><input type="checkbox" id="m_all" checked style="width:auto"> Aplicar também aos lançamentos já feitos</label>
     <div class="small mute" id="m_allInfo">${n ? `${n} lançamento(s) estão em outra categoria hoje.` : ''}</div>
     <div class="actions">${m.defined ? `<button class="danger" onclick="dispatch('delMerchant',{key:'${esc(key)}'});openMerchants()">Esquecer</button>` : ''}<button class="ghost" onclick="openMerchants()">Voltar</button><button onclick="saveMerchant('${esc(key)}')">Salvar</button></div>`);
 }
 function saveMerchant(key){
-  dispatch('merchant', {key, name: $('#m_name').value.trim() || key, category: val('mcat'), applyAll: $('#m_all').checked});
+  dispatch('merchant', {key, name: $('#m_name').value.trim() || key, category: val('mcat'), applyAll: $('#m_all').checked, auto: $('#m_auto').checked});
   toast('Estabelecimento classificado'); openMerchants();
 }
 
@@ -1390,7 +1397,8 @@ function vAndroidCard(){
       : step(false, 'Bateria: em Configurações → Apps → Finanças → Bateria, escolha <b>Sem restrições</b>', `<button class="sm ghost" onclick="Android.openAppInfo()">Abrir</button>`)}
     ${ok ? '' : `<div class="small mute" style="margin-top:6px">Se "Ler notificações" disser que é <b>configuração restrita</b>: <a href="#" onclick="Android.openAppInfo();return false" style="color:var(--pri)">abra as informações do app</a>, toque em ⋮ e em "Permitir configurações restritas".</div>`}
     ${ignoredList().length ? `<div class="actions"><button class="ghost sm" onclick="openIgnored()">Compras ignoradas (${ignoredList().length})</button></div>` : ''}
-    ${typeof Android.claimPending === 'function' ? `<label style="display:flex;gap:8px;align-items:flex-start;font-size:14px;color:var(--ink);font-weight:500;margin-top:14px"><input type="checkbox" style="width:auto;margin-top:3px" ${autoOn() ? 'checked' : ''} onchange="localStorage.setItem('autoLaunch', this.checked ? '1' : '0');render()"> <span>Lançar sozinho as compras de estabelecimentos com categoria 📌 fixa, mesmo com o app fechado<br><span class="small mute">Pix recebido, acerto do casal, possível duplicado e empresas sem categoria fixa continuam esperando você.</span></span></label>` : ''}
+    ${typeof Android.claimPending === 'function' ? `<label style="display:flex;gap:8px;align-items:flex-start;font-size:14px;color:var(--ink);font-weight:500;margin-top:14px"><input type="checkbox" style="width:auto;margin-top:3px" ${autoOn() ? 'checked' : ''} onchange="localStorage.setItem('autoLaunch', this.checked ? '1' : '0');render()"> <span>Lançar sozinho as compras de estabelecimentos com categoria 📌 fixa, mesmo com o app fechado<br><span class="small mute">Pix recebido, acerto do casal, possível duplicado e empresas sem categoria fixa continuam esperando você. Dá para escolher empresa por empresa em Estabelecimentos.</span></span></label>
+    ${autoOn() ? `<label>Ao fixar a categoria de um estabelecimento novo</label><div class="seg">${[[true, '⚡ Já fica automático'], [false, '✋ Só se eu marcar']].map(([v, l]) => `<button class="chip ${autoDefault() === v ? 'on' : ''}" onclick="dispatch('settings',{autoDefault:${v}})">${l}</button>`).join('')}</div>` : ''}` : ''}
     <label>Lembrete de contas a vencer (1 dia antes e no dia, às 9h)</label>
     ${typeof Android.setReminders === 'function' ? `<div class="seg">${[['mine','Só as minhas'],['all','Do casal'],['off','Desligado']].map(([v, l]) => `<button class="chip ${remMode() === v ? 'on' : ''}" onclick="setRemind('${v}')">${l}</button>`).join('')}</div>
       ${remMode() !== 'off' ? (() => { const u = upcomingDues().slice(0, 3); return u.length ? `<div class="small mute" style="margin-top:6px">Próximos: ${u.map(x => `${esc(x.label)} (${fmtDate(x.date)})`).join(', ')}</div>` : ''; })() : ''}`
