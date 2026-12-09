@@ -95,7 +95,7 @@ input.money{font-size:28px;font-weight:700;text-align:center}
 
 <script>
 /* ================= utilidades ================= */
-const APP_VERSION = '2026.12.09-5';
+const APP_VERSION = '2026.12.09-6';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -781,11 +781,11 @@ async function checkAppUpdate(force){
 }
 function vUpdateCard(){
   if (!updInfo) return '';
-  const auto = typeof Android.installUpdate === 'function';
+  const auto = typeof Android.installUpdate === 'function' && verNum(Android.version()) >= 4;  // antes da 1.0.4 a atualização interna falhava
   return `<div class="card" style="border-color:var(--pri)"><h2>⬆️ Nova versão do app (${esc(updInfo.ver)})</h2>
     ${auto ? `<div id="updMsg" class="small mute">${esc(updMsg || 'O app baixa a atualização e o Android pede para você confirmar.')}</div>
       <div class="actions"><button onclick="doAppUpdate()">Atualizar agora</button></div>`
-    : `<div class="small mute">Esta versão ainda não se atualiza sozinha. Baixe a nova uma vez pelo GitHub (as próximas serão automáticas).</div>
+    : `<div class="small mute">Esta versão não consegue se atualizar sozinha. Baixe a nova uma vez pelo GitHub e instale por cima (as próximas serão pelo botão).</div>
       <div class="actions"><button onclick="location.href='${esc(updInfo.page)}'">Abrir página de download</button></div>`}</div>`;
 }
 function setUpdMsg(t){ updMsg = t; const el = $('#updMsg'); if (el) el.textContent = t; }
@@ -796,7 +796,7 @@ function doAppUpdate(){
   }
   setUpdMsg('Baixando… 0%'); Android.installUpdate(updInfo.url, cfg.token);
 }
-window.onUpdateProgress = p => setUpdMsg(p < 100 ? `Baixando… ${p}%` : 'Pronto! Toque em "Atualizar" na tela do Android.');
+window.onUpdateProgress = p => setUpdMsg(p < 100 ? `Baixando… ${p}%` : 'Baixado! Na tela do Android, toque em "Atualizar" (ou "Instalar").');
 window.onUpdateError = m => { setUpdMsg('Não consegui baixar (' + m + '). Tente de novo com internet.'); };
 window.onAndroidResume = () => { if (cfg){ render(); sync(); checkAppUpdate(); } };
 window.onAndroidBack = () => {
