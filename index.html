@@ -80,11 +80,20 @@ input.money{font-size:28px;font-weight:700;text-align:center}
 .grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;text-align:center}
 .tile{background:var(--bg);border-radius:10px;padding:10px}
 .note{font-size:13px;color:var(--mute);background:var(--bg);border-radius:10px;padding:10px;margin-top:8px}
+#lock{position:fixed;inset:0;z-index:100;background:var(--bg);display:none;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px}
+#lock.on{display:flex}
+#lock .dots{display:flex;gap:12px;height:18px}#lock .dots i{width:14px;height:14px;border-radius:50%;border:2px solid var(--mute)}#lock .dots i.f{background:var(--pri);border-color:var(--pri)}
+#lock .pad{display:grid;grid-template-columns:repeat(3,72px);gap:14px;margin-top:8px}
+#lock .pad button{height:72px;border-radius:50%;background:var(--card);color:var(--ink);border:1px solid var(--line);font-size:26px;font-weight:500}
+#lock .pad button.x{background:none;border:0;font-size:15px;color:var(--mute)}
 #toast{position:fixed;left:50%;bottom:150px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:10px;font-size:14px;opacity:0;transition:.25s;pointer-events:none;z-index:30}
 #toast.show{opacity:1}
 </style>
 </head>
 <body>
+<div id="lock"><img src="icon-192.png" width="64" height="64" style="border-radius:16px" alt=""><b style="font-size:18px">Nossas Finanças</b>
+  <div id="lockMsg" class="mute small" style="text-align:center;min-height:18px"></div><div id="lockBody"></div></div>
+<script>try{ const l = JSON.parse(localStorage.getItem('lock') || '{}'); if (l.mode && l.mode !== 'off' && localStorage.getItem('cfg')) document.getElementById('lock').classList.add('on'); }catch(e){}</script>
 <header><h1 id="title">Nossas Finanças</h1><span id="sync" onclick="sync(true)">…</span></header>
 <main id="app"></main>
 <button id="fab" onclick="openTx()" aria-label="Novo lançamento">+</button>
@@ -100,7 +109,7 @@ input.money{font-size:28px;font-weight:700;text-align:center}
 
 <script>
 /* ================= utilidades ================= */
-const APP_VERSION = '2026.12.09-14';
+const APP_VERSION = '2026.12.09-15';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -403,6 +412,7 @@ function vAjustes(){
   const th = localStorage.getItem('theme') || 'dark';
   return vAndroidCard() + `<div class="card"><h2>Aparência</h2>
     <div class="seg">${[['dark','🌙 Escuro'],['light','☀️ Claro'],['auto','📱 Do celular']].map(([v, l]) => `<button class="chip ${th === v ? 'on' : ''}" onclick="setTheme('${v}')">${l}</button>`).join('')}</div></div>
+  ${vSecurityCard()}
   <div class="card"><h2>Pessoas</h2>
     <label>Nome da pessoa A</label><input id="na" value="${esc(d.people.a.name)}">
     <label>Nome da pessoa B</label><input id="nb" value="${esc(d.people.b.name)}">
@@ -735,6 +745,100 @@ function vClosingCard(){
   if (!allParts().some(p => p.ym === prev)) return '';
   const m = monthStats(prev);
   return `<div class="card" style="border-color:var(--pri)"><div class="row" style="padding:0"><div><b>📊 ${monthName(prev).split(' ')[0]} fechou</b><div class="small mute">${brl(m.tot)} em gastos · veja como foi</div></div><button class="sm" onclick="openClosing('${prev}')">Ver resumo</button></div></div>`;
+}
+
+
+/* ================= bloqueio do app ================= */
+const lockCfg = () => { try{ return {mode: 'off', after: 30, ...JSON.parse(localStorage.getItem('lock') || '{}')}; }catch(e){ return {mode: 'off', after: 30}; } };
+const saveLock = c => localStorage.setItem('lock', JSON.stringify(c));
+const canDevice = () => isAndroidApp && typeof Android.canAuth === 'function' && Android.canAuth();
+async function hashPin(t){
+  if (window.crypto?.subtle){ const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)); return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join(''); }
+  let h = 5381; for (const ch of t) h = ((h << 5) + h + ch.charCodeAt(0)) | 0; return 'd' + (h >>> 0).toString(16);
+}
+let locked = false, authBusy = false, pinBuf = '', hiddenAt = 0, afterUnlock = null;
+function lockNow(cb){
+  const c = lockCfg(); if (c.mode === 'off' && !cb) return;
+  afterUnlock = cb || null; locked = true; pinBuf = '';
+  $('#lock').classList.add('on'); drawLock();
+  if (c.mode === 'device' && canDevice()) setTimeout(askDevice, 250);
+}
+function askDevice(){ if (authBusy) return; authBusy = true; $('#lockMsg').textContent = ''; Android.authenticate(); }
+window.onAuthResult = (ok, msg) => { authBusy = false; if (ok) return unlock(); $('#lockMsg').textContent = msg ? `Não desbloqueado (${msg})` : 'Não desbloqueado'; drawLock(); };
+function unlock(){
+  locked = false; hiddenAt = 0; pinBuf = ''; $('#lock').classList.remove('on');
+  const cb = afterUnlock; afterUnlock = null; if (cb) cb();
+}
+function drawLock(){
+  const c = lockCfg();
+  if (c.mode === 'device' && canDevice()){
+    $('#lockBody').innerHTML = `<button onclick="askDevice()" style="margin-top:10px">🔓 Desbloquear</button>${afterUnlock ? '<button class="ghost" style="margin-top:8px" onclick="cancelLock()">Cancelar</button>' : ''}`;
+    return;
+  }
+  const len = c.pinLen || 4, wait = (c.waitUntil || 0) - Date.now();
+  if (wait > 0){ $('#lockMsg').textContent = `Muitas tentativas. Aguarde ${Math.ceil(wait / 1000)}s.`; setTimeout(drawLock, 1000); }
+  $('#lockBody').innerHTML = `<div class="small mute" style="text-align:center">Digite o PIN</div>
+    <div class="dots" style="justify-content:center">${Array.from({length: len}, (_, i) => `<i class="${i < pinBuf.length ? 'f' : ''}"></i>`).join('')}</div>
+    <div class="pad">${[1,2,3,4,5,6,7,8,9].map(n => `<button onclick="pinKey('${n}')">${n}</button>`).join('')}
+      <button class="x" onclick="${afterUnlock ? 'cancelLock()' : 'forgotPin()'}">${afterUnlock ? 'Cancelar' : 'Esqueci'}</button><button onclick="pinKey('0')">0</button><button class="x" onclick="pinKey('<')">⌫</button></div>`;
+}
+function cancelLock(){ afterUnlock = null; locked = false; $('#lock').classList.remove('on'); }
+async function pinKey(k){
+  const c = lockCfg(); if ((c.waitUntil || 0) > Date.now()) return;
+  if (k === '<') pinBuf = pinBuf.slice(0, -1); else if (pinBuf.length < (c.pinLen || 4)) pinBuf += k;
+  drawLock();
+  if (pinBuf.length === (c.pinLen || 4)){
+    if (await hashPin(c.salt + pinBuf) === c.pinHash){ c.fails = 0; saveLock(c); return unlock(); }
+    c.fails = (c.fails || 0) + 1; if (c.fails >= 5){ c.fails = 0; c.waitUntil = Date.now() + 30000; } saveLock(c);
+    pinBuf = ''; $('#lockMsg').textContent = 'PIN incorreto'; drawLock();
+  }
+}
+function forgotPin(){
+  if (confirm('Esqueceu o PIN? Para entrar de novo será preciso desconectar este aparelho e conectar com o token do GitHub. Os dados no GitHub continuam lá.' + (pending.length ? `\n\nATENÇÃO: ${pending.length} lançamento(s) ainda não enviados serão perdidos.` : ''))){ localStorage.clear(); location.reload(); }
+}
+// bloqueia de novo depois de um tempo fora do app
+function onLeave(){ if (!locked && !authBusy) hiddenAt = Date.now(); }
+function onBack(){ const c = lockCfg(); if (c.mode !== 'off' && !locked && !authBusy && hiddenAt && Date.now() - hiddenAt >= c.after * 1000) lockNow(); hiddenAt = 0; }
+document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' ? onLeave() : onBack());
+window.onAndroidPause = onLeave;
+// configuração
+function setLockMode(mode){
+  const c = lockCfg();
+  const apply = () => {
+    if (mode === 'off'){ saveLock({...c, mode: 'off'}); render(); return toast('Bloqueio desligado'); }
+    if (mode === 'device'){ afterUnlock = () => { saveLock({...lockCfg(), mode: 'device'}); render(); toast('Bloqueio com digital/senha do celular ativado'); }; locked = true; authBusy = false; askDevice(); return; }
+    if (mode === 'pin') openPinSetup();
+  };
+  if (c.mode !== 'off') lockNow(apply); else apply();     // para mudar, desbloqueia antes
+}
+function openPinSetup(){
+  openSheet(`<h3>Criar PIN do app</h3>
+    <label>Novo PIN (4 a 6 números)</label><input id="p1" type="password" inputmode="numeric" maxlength="6" autocomplete="off">
+    <label>Repita o PIN</label><input id="p2" type="password" inputmode="numeric" maxlength="6" autocomplete="off">
+    <div class="note">O PIN vale só neste aparelho. Se esquecer, dá para desconectar e entrar de novo com o token.</div>
+    <div class="actions"><button onclick="savePin()">Salvar PIN</button></div>`);
+  setTimeout(() => $('#p1').focus(), 100);
+}
+async function savePin(){
+  const a = $('#p1').value.trim(), b = $('#p2').value.trim();
+  if (!/^\d{4,6}$/.test(a)) return toast('Use de 4 a 6 números');
+  if (a !== b) return toast('Os PINs não são iguais');
+  const salt = uid() + uid();
+  saveLock({...lockCfg(), mode: 'pin', pinLen: a.length, salt, pinHash: await hashPin(salt + a), fails: 0});
+  closeSheet(); render(); toast('PIN ativado');
+}
+function setLockAfter(sec){ const c = lockCfg(); const go = () => { saveLock({...lockCfg(), after: sec}); render(); }; c.mode !== 'off' ? lockNow(go) : go(); }
+function vSecurityCard(){
+  const c = lockCfg(), dev = canDevice();
+  const modes = [['off', 'Desligado'], ...(dev ? [['device', '👆 Digital / senha do celular']] : []), ['pin', '🔢 PIN do app']];
+  return `<div class="card"><h2>Segurança</h2>
+    <label style="margin-top:0">Pedir desbloqueio ao abrir o app</label>
+    <div class="chips">${modes.map(([v, l]) => `<button class="chip ${c.mode === v ? 'on' : ''}" onclick="setLockMode('${v}')">${l}</button>`).join('')}</div>
+    ${c.mode !== 'off' ? `<label>Bloquear de novo depois de sair do app por</label>
+      <div class="seg">${[[30, '30 seg'], [300, '5 min'], [900, '15 min']].map(([v, l]) => `<button class="chip ${c.after === v ? 'on' : ''}" onclick="setLockAfter(${v})">${l}</button>`).join('')}</div>` : ''}
+    ${!dev && isAndroidApp && typeof Android.canAuth !== 'function' ? '<div class="small mute" style="margin-top:6px">A digital fica disponível ao atualizar o app Android.</div>' : ''}
+    ${!dev && isAndroidApp && typeof Android.canAuth === 'function' ? '<div class="small mute" style="margin-top:6px">Para usar a digital, ative um bloqueio de tela no celular.</div>' : ''}
+    ${c.mode === 'pin' ? '<div class="actions"><button class="ghost sm" onclick="setLockMode(\'pin\')">Trocar PIN</button></div>' : ''}</div>`;
 }
 
 /* ================= duplicados ================= */
@@ -1131,7 +1235,7 @@ function doAppUpdate(){
 }
 window.onUpdateProgress = p => setUpdMsg(p < 100 ? `Baixando… ${p}%` : 'Baixado! Na tela do Android, toque em "Atualizar" (ou "Instalar").');
 window.onUpdateError = m => { setUpdMsg('Não consegui baixar (' + m + '). Tente de novo com internet.'); };
-window.onAndroidResume = () => { if (cfg){ render(); sync(); checkAppUpdate(); } };
+window.onAndroidResume = () => { if (cfg){ onBack(); render(); sync(); checkAppUpdate(); } };
 window.onAndroidBack = () => {
   if ($('#sheet').classList.contains('open')){ closeSheet(); return true; }
   if (cfg && tab !== 'home'){ tab = 'home'; render(); return true; }
@@ -1164,6 +1268,7 @@ function demoData(){
 setTheme(localStorage.getItem('theme') || 'dark');
 document.querySelectorAll('nav button').forEach(b => b.onclick = () => { tab = b.dataset.v; render(); scrollTo(0, 0); });
 recompute();
+if (cfg && lockCfg().mode !== 'off') lockNow();
 if (cfg){ start(); setTimeout(handleIncoming, 50); cfg.demo ? setSync('modo demo') : (setSync(pending.length ? `⚠ ${pending.length} pendente(s)` : '…'), sync()); } else render();
 document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && sync());
 addEventListener('online', () => sync());
