@@ -95,6 +95,7 @@ input.money{font-size:28px;font-weight:700;text-align:center}
 
 <script>
 /* ================= utilidades ================= */
+const APP_VERSION = '2026.12.09-3';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -391,6 +392,7 @@ function vAjustes(){
     <div class="actions"><button class="ghost" onclick="sync(true)">Sincronizar agora</button><button class="ghost" onclick="exportJson()">Baixar backup</button></div>
     ${cfg.demo ? '' : '<div class="actions"><button class="ghost" onclick="openToken()">Trocar token</button></div>'}
     <div class="actions"><button class="danger" onclick="disconnect()">Desconectar</button></div>
+    <div class="small mute" style="margin-top:8px">Versão das telas: <b>${APP_VERSION}</b></div>
     <div class="small mute" style="margin-top:8px">Dica: o token vence na data que você escolheu no GitHub. Quando vencer, gere outro e use "Trocar token". Nada se perde.</div></div>`;
 }
 
@@ -817,7 +819,7 @@ recompute();
 if (cfg){ start(); setTimeout(handleIncoming, 50); cfg.demo ? setSync('modo demo') : (setSync(pending.length ? `⚠ ${pending.length} pendente(s)` : '…'), sync()); } else render();
 document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && sync());
 addEventListener('online', () => sync());
-if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js');
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js', {updateViaCache: 'none'}).then(r => r.update()).catch(() => {});
 </script>
 </body>
 </html>
