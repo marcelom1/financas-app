@@ -100,7 +100,7 @@ input.money{font-size:28px;font-weight:700;text-align:center}
 
 <script>
 /* ================= utilidades ================= */
-const APP_VERSION = '2026.12.09-10';
+const APP_VERSION = '2026.12.09-11';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -165,6 +165,10 @@ function applyOp(d, op){
       d.merchants = {...(d.merchants || {}), [p.key]: {name: p.name, category: p.category}};
       if (p.applyAll) d.tx = d.tx.map(t => !t.fixedId && merchantKey(t.desc) === p.key ? {...t, category: p.category} : t);
       break;
+    case 'reset':
+      if (p.scope === 'all') return emptyData();
+      d.tx = []; d.settlements = []; d.savings = [];
+      break;
     case 'delMerchant': d.merchants = {...(d.merchants || {})}; delete d.merchants[p.key]; break;
   }
   return d;
@@ -173,7 +177,7 @@ function opLabel(op){
   const p = op.p, n = k => D().people[k]?.name || k;
   return ({tx:`Lançamento: ${p.desc || ''} ${brl(p.amount)}`, delTx:'Remove lançamento', income:`Renda de ${n(p.person)}`,
     fixed:`Despesa fixa: ${p.desc || ''}`, card:`Cartão: ${p.name || ''}`, settle:`Acerto ${brl(p.amount)}`,
-    saving:`Reserva ${brl(p.amount)}`, people:'Nomes'})[op.t] || op.t;
+    saving:`Reserva ${brl(p.amount)}`, people:'Nomes', reset: p.scope === 'all' ? 'RESET: apagou todos os dados' : 'RESET: apagou lançamentos, acertos e reservas'})[op.t] || op.t;
 }
 
 /* ================= estado + sincronização com GitHub ================= */
@@ -419,6 +423,10 @@ function vAjustes(){
   <div class="card"><h2>Categorias e limites</h2>
     ${d.categories.map(c => `<div class="row" onclick="openCat('${c.id}')"><span>${esc(c.icon)} ${esc(c.name)}</span><span class="small mute">${(d.budgets || {})[c.id] ? 'limite ' + brl(d.budgets[c.id]) : 'sem limite'} ›</span></div>`).join('')}
     <div class="actions"><button class="ghost" onclick="openCat()">+ Categoria</button><button class="ghost" onclick="openBudgets()">Editar limites</button></div></div>
+  <div class="card" style="border-color:var(--bad)"><h2>Apagar dados</h2>
+    <div class="small mute">Para limpar os testes ou começar do zero. Vale para os dois celulares.</div>
+    <div class="actions"><button class="danger" onclick="openReset('mov')">Apagar movimentações</button></div>
+    <div class="actions"><button class="danger" onclick="openReset('all')">Apagar tudo</button></div></div>
   <div class="card"><h2>Conexão</h2>
     ${cfg.demo ? '<div>Você está no <b>modo demonstração</b> (dados só neste aparelho).</div>' : `<div class="small">Repositório: <b>${esc(cfg.owner)}/${esc(cfg.repo)}</b> · arquivo <b>${esc(cfg.path)}</b></div>`}
     <div class="actions"><button class="ghost" onclick="sync(true)">Sincronizar agora</button><button class="ghost" onclick="exportJson()">Baixar backup</button></div>
@@ -749,6 +757,25 @@ function delCat(id){
   if (!confirm(`Apagar a categoria "${c.name}"?` + (toName ? ` O que está nela vai para "${toName}".` : ''))) return;
   if (fC === id) fC = '';
   dispatch('delCat', {id, moveTo: to || undefined}); closeSheet(); toast('Categoria apagada');
+}
+function openReset(scope){
+  const d = D(), all = scope === 'all';
+  const counts = `${d.tx.length} lançamento(s), ${d.settlements.length} acerto(s) e ${d.savings.length} movimentação(ões) de reserva`;
+  openSheet(`<h3 class="bad">${all ? 'Apagar TODOS os dados' : 'Apagar movimentações'}</h3>
+    <div>${all ? `Vai apagar <b>tudo</b>: ${counts}, além de pessoas, salários, cartões, despesas fixas, categorias, limites e estabelecimentos. O app volta a ficar como novo.`
+      : `Vai apagar ${counts}.<br><br>Continuam: pessoas, salários, cartões, despesas fixas, categorias, limites e estabelecimentos.`}</div>
+    <div class="note">Vale para os dois celulares. O histórico do GitHub guarda a versão anterior, então dá para recuperar se precisar.</div>
+    <label>Para confirmar, digite <b>APAGAR</b></label>
+    <input id="r_word" autocomplete="off" autocapitalize="characters" placeholder="APAGAR" oninput="$('#r_go').disabled = this.value.trim() !== 'APAGAR'; $('#r_go').style.opacity = $('#r_go').disabled ? .4 : 1">
+    <div class="actions"><button class="ghost" onclick="closeSheet()">Cancelar</button><button id="r_go" class="danger" style="background:var(--bad);color:#fff;opacity:.4" disabled onclick="doReset('${scope}')">${all ? 'Apagar tudo' : 'Apagar movimentações'}</button></div>`);
+  setTimeout(() => $('#r_word').focus(), 100);
+}
+function doReset(scope){
+  if ($('#r_word').value.trim() !== 'APAGAR') return;
+  if (!confirm('Última confirmação: apagar mesmo? Não dá para desfazer pelo app.')) return;
+  dispatch('reset', {scope});
+  if (scope === 'all' && isAndroidApp) Android.clearPending();
+  fC = ''; fQ = ''; fP = ''; closeSheet(); tab = 'home'; render(); toast(scope === 'all' ? 'Tudo apagado' : 'Movimentações apagadas');
 }
 function saveCat(id){
   const name = $('#k_name').value.trim(); if (!name) return toast('Dê um nome');
