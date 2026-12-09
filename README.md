@@ -49,6 +49,29 @@ O código não tem nenhum dado nem senha, então pode ser público. O GitHub Pag
 
 Para só conhecer o app antes, use o botão **"Só testar (modo demonstração)"**. Ele usa dados de exemplo salvos só no aparelho.
 
+## Lançar a partir da notificação ou do print
+
+No botão **+** há dois atalhos:
+- **📋 Colar notificação**: cole o texto da notificação ou do SMS do banco. O app preenche valor, estabelecimento, cartão (pelo final), parcelas, data e categoria.
+- **📷 Ler print**: escolha um print da notificação ou do comprovante. O app lê o texto da imagem (precisa de internet).
+
+Para o app reconhecer de qual cartão é a compra, cadastre os **4 últimos dígitos** de cada cartão em Ajustes → Cartões.
+
+### Android
+- **Compartilhar**: com o app instalado, ele aparece na lista de "Compartilhar". Mande pra ele um SMS ou um print.
+- **Automático com MacroDroid** (grátis): crie uma macro com gatilho **Notificação recebida** (app do banco, texto contém `R$`) e ação **Abrir site/URL**:
+  `https://marcelom1.github.io/financas-app/?texto=` + título e texto da notificação.
+  Coloque `&auto=1` no fim para lançar direto, sem confirmar. Dá pra ajustar o lançamento depois, no Extrato.
+
+### iPhone
+- O iOS não deixa apps lerem as notificações, então use o **📷 Ler print**.
+- Para compras com **Apple Pay**, use o app Atalhos: **Automação → Transação** (escolha os cartões) → ação **Abrir URLs**:
+  `https://marcelom1.github.io/financas-app/?valor=[Valor]&desc=[Estabelecimento]&cartao=[Cartão]`
+  Se o link abrir no Safari em vez do app instalado, conecte o app no Safari uma vez (mesmo usuário, repositório e token).
+
+### Parâmetros aceitos no link
+`valor`, `desc`, `cartao` (nome ou final), `parcelas`, `texto` (notificação inteira) e `auto=1` (salva direto).
+
 ## Como funciona a conta
 
 - **Proporcional:** se um ganha R$ 6.000 e o outro R$ 4.000, um gasto de R$ 100 fica R$ 60 / R$ 40.
