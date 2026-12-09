@@ -110,7 +110,7 @@ input.money{font-size:28px;font-weight:700;text-align:center}
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.09-20';
+const APP_VERSION = '2026.12.09-21';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -265,6 +265,14 @@ async function sync(manual){
 function dispatch(t, p){ pending.push({t, p, at: Date.now()}); persist(); recompute(); render(); sync(); }
 
 /* ================= cálculos ================= */
+/* divisão padrão de um gasto novo: a da última compra no mesmo estabelecimento; senão a escolhida em Ajustes (padrão: só quem usa o celular) */
+const defSplitPref = () => localStorage.getItem('defSplit') || 'me';
+function defaultSplit(desc){
+  const key = desc ? merchantKey(desc) : '';
+  const last = key ? D().tx.filter(t => !t.fixedId && merchantKey(t.desc) === key).sort((x, y) => y.date.localeCompare(x.date))[0] : null;
+  if (last && typeof last.split === 'string') return last.split;
+  const p = defSplitPref(); return p === 'me' ? (cfg?.me || 'a') : p;
+}
 function incomeFor(person, ym){
   const list = D().incomes.filter(i => i.person === person && i.from <= ym).sort((x, y) => y.from.localeCompare(x.from));
   return list[0]?.amount || 0;
@@ -434,6 +442,9 @@ function vAjustes(){
     <label>Nome da pessoa B</label><input id="nb" value="${esc(d.people.b.name)}">
     <label id="meSel">Quem está usando este celular?</label>
     <div class="seg">${['a','b'].map(k => `<button class="chip ${cfg.me === k ? 'on' : ''}" onclick="cfg.me='${k}';saveCfg();render()">${esc(pname(k))}</button>`).join('')}</div>
+    <label>"De quem é esse gasto?" já vem marcado como</label>
+    <div class="seg">${[['me', 'Só ' + esc(pname(cfg.me || 'a'))], ['prop', 'Proporcional'], ['half', 'Meio a meio']].map(([v, l]) => `<button class="chip ${defSplitPref() === v ? 'on' : ''}" onclick="localStorage.setItem('defSplit','${v}');render()">${l}</button>`).join('')}</div>
+    <div class="small mute" style="margin-top:4px">Se o estabelecimento já tiver compras, repete a divisão da última vez.</div>
     <div class="actions"><button onclick="dispatch('people',{a:{name:$('#na').value.trim()||'Pessoa A'},b:{name:$('#nb').value.trim()||'Pessoa B'}});toast('Nomes salvos')">Salvar nomes</button></div></div>
   <div class="card"><h2>Rendas (salário líquido)</h2>
     <div class="grid2"><div class="tile"><div class="small mute"><span class="dot a"></span>${esc(pname('a'))} hoje</div><b>${brl(incomeFor('a', ym))}</b></div><div class="tile"><div class="small mute"><span class="dot b"></span>${esc(pname('b'))} hoje</div><b>${brl(incomeFor('b', ym))}</b></div></div>
@@ -554,7 +565,7 @@ function refreshMethod(cur){
 
 function openTx(id, preset){
   if (preset) Object.keys(preset).forEach(k => preset[k] === undefined && delete preset[k]);
-  const t = id ? D().tx.find(x => x.id === id) : {date: today(), payer: cfg.me || 'a', split: 'prop', category: 'mercado', method: 'Pix', installments: 1, ...preset};
+  const t = id ? D().tx.find(x => x.id === id) : {date: today(), payer: cfg.me || 'a', split: defaultSplit(preset?.desc), category: 'mercado', method: 'Pix', installments: 1, ...preset};
   const method = t.card ? 'card:' + t.card : t.method;
   window._txExtra = !id && preset?.fixedId ? {fixedId: preset.fixedId, fixedYm: preset.fixedYm} : {};
   const src = preset?._src;
@@ -943,7 +954,7 @@ function autoProcess(bg){
     if (findDup(p.amount, date)) continue;
     if (!Android.claimPending(it.id)) continue;          // outro processo já pegou esta compra
     const last = D().tx.filter(t => merchantKey(t.desc) === key).sort((x, y) => y.date.localeCompare(x.date))[0];
-    const t = {id: uid(), amount: p.amount, desc: p.desc, category: m.category, payer: p.payer || cfg.me || 'a', split: last?.split || 'prop', date,
+    const t = {id: uid(), amount: p.amount, desc: p.desc, category: m.category, payer: p.payer || cfg.me || 'a', split: defaultSplit(p.desc), date,
       method: p.card ? 'Cartão' : (p.method || 'Pix'), card: p.card || null, installments: p.card ? (p.installments || 1) : 1, auto: true};
     dispatch('tx', t); n++;
     log.unshift({txId: t.id, desc: t.desc, amount: t.amount, cat: t.category, at: Date.now(), notif: it});
@@ -1309,7 +1320,7 @@ async function handleIncoming(){
   if (q.get('parcelas')) p.installments = Math.max(1, +q.get('parcelas') || 1);
   if (!p.amount) return toast('Não veio valor no link');
   if (q.get('auto') === '1' && p.dir !== 'in' && !p.partner){
-    const t = {id: uid(), date: today(), payer: cfg.me || 'a', split: 'prop', category: 'outros', method: 'Pix', card: null, installments: 1, desc: '', ...p};
+    const t = {id: uid(), date: today(), payer: cfg.me || 'a', split: defaultSplit(p.desc), category: 'outros', method: 'Pix', card: null, installments: 1, desc: '', ...p};
     delete t._src; delete t._warn; if (!t.card){ t.installments = 1; }
     const dup = findDup(t.amount, t.date);
     if (dup){ p._src = 'link'; openTx(null, p); return toast('Parece já lançado, confira antes de salvar'); }
