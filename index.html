@@ -95,7 +95,7 @@ input.money{font-size:28px;font-weight:700;text-align:center}
 
 <script>
 /* ================= utilidades ================= */
-const APP_VERSION = '2026.12.09-6';
+const APP_VERSION = '2026.12.09-7';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -566,16 +566,19 @@ function saveIncome(){
   dispatch('income', {id: same?.id || uid(), person, amount, from}); closeSheet(); toast('Renda salva');
 }
 
-function openSettle(amount, from){
+function openSettle(amount, from, opt = {}){
+  window._settleNotif = opt.notifId || null;
   openSheet(`<h3>Registrar acerto</h3>
+    ${opt.note ? `<div class="note" style="margin:0 0 6px">✨ ${opt.note}</div>` : ''}
     <label>Quem pagou o acerto?</label>${seg('sfrom', whoOpts(), from)}
     <label>Valor</label><input class="money" id="s_amount" inputmode="decimal" value="${centsToInput(amount)}">
-    <label>Data</label><input id="s_date" type="date" value="${today()}">
-    <div class="actions"><button onclick="saveSettle()">Confirmar</button></div>`);
+    <label>Data</label><input id="s_date" type="date" value="${opt.date || today()}">
+    <div class="actions">${opt.notifId ? `<button class="ghost" onclick="closeSheet();launchNotif('${esc(opt.notifId)}', true)">É um gasto</button>` : ''}<button onclick="saveSettle()">Confirmar acerto</button></div>`);
 }
 function saveSettle(){
   const amount = parseMoney($('#s_amount').value); if (amount <= 0) return toast('Informe o valor');
   const from = val('sfrom'); dispatch('settle', {id: uid(), from, to: from === 'a' ? 'b' : 'a', amount, date: $('#s_date').value || today()});
+  if (window._settleNotif && isAndroidApp){ Android.removePending(window._settleNotif); window._settleNotif = null; }
   closeSheet(); toast('Acerto registrado');
 }
 
@@ -667,7 +670,19 @@ function parseNotif(raw, appName){
   if (card){ out.card = card.id; out.payer = card.owner; out.method = 'Cartão'; }
   else { out.method = isPix ? 'Pix' : /d[eé]bito/i.test(text) ? 'Débito' : /boleto/i.test(text) ? 'Boleto' : undefined; }
   out.category = guessCat(out.desc);
-  if (isPix && /receb/i.test(text)) out._warn = 'Parece um Pix <b>recebido</b>, não um gasto. Confira antes de salvar.';
+  // entrada ou saída? e foi com o(a) parceiro(a)?
+  const IN = /\b(recebeu|recebid[oa]s?|recebimento|chegou|entrou|caiu (na|em) sua conta|creditad[oa]|depositad[oa]|transfer[eê]ncia recebida|voc[eê] ganhou)\b/i;
+  const OUT = /\b(enviad[oa]|enviou|voc[eê] pagou|pagamento (realizado|efetuado|aprovado|confirmado)|compra|transferiu|debitad[oa]|sa[ií]da|transfer[eê]ncia (realizada|enviada|efetuada))\b/i;
+  out.dir = IN.test(text) && !/\bcompra\b/i.test(text) ? 'in' : 'out';
+  const pm = out.dir === 'in'
+    ? text.match(/\b(?:de|por)\s+(?!R\$)([A-ZÀ-Úa-zà-ú][^\n,.;!]*?)(?=\s+(?:em|no|na|via|para|às|as|hoje)\b|[.,;!\n]|$)/)
+    : text.match(/\b(?:para|pra|a)\s+(?!o cart|a conta|sua)([A-ZÀ-Ú][^\n,.;!]*?)(?=\s+(?:em|no|na|via|às|as|hoje)\b|[.,;!\n]|$)/);
+  if (pm) out.party = titleCase(cleanName(pm[1]));
+  const other = me === 'a' ? 'b' : 'a', first = norm(pname(other).split(' ')[0]);
+  out.partner = !!(first.length >= 3 && (isPix || /transfer/i.test(text)) && norm(out.party || text).includes(first));
+  if (out.partner) out.settleFrom = out.dir === 'in' ? other : me;
+  if (out.dir === 'in' && !out.partner) out._warn = 'Parece um dinheiro <b>recebido</b>, não um gasto. Confira antes de salvar.';
+  if (out.dir === 'in' && out.party && !out.partner) out.desc = out.party;
   Object.keys(out).forEach(k => out[k] === undefined && delete out[k]);
   return out;
 }
@@ -678,6 +693,7 @@ function cardFromParam(v){
 function fillFromText(text, fromPrint){
   const p = parseNotif(text);
   if (!p.amount){ toast(fromPrint ? 'Não achei o valor no print. Tente cortar só a notificação.' : 'Não achei um valor (R$) nesse texto'); return; }
+  if (p.partner) return openSettle(p.amount, p.settleFrom, {date: p.date, note: `Pix ${p.dir === 'in' ? 'recebido de' : 'enviado para'} ${esc(pname(p.dir === 'in' ? p.settleFrom : (p.settleFrom === 'a' ? 'b' : 'a')))}: isso é um acerto entre vocês, não um gasto.`});
   p._src = fromPrint ? 'print' : 'texto';
   openTx(null, p);
 }
@@ -718,12 +734,13 @@ async function handleIncoming(){
   if (card){ p.card = card.id; p.payer = card.owner; p.method = 'Cartão'; }
   if (q.get('parcelas')) p.installments = Math.max(1, +q.get('parcelas') || 1);
   if (!p.amount) return toast('Não veio valor no link');
-  if (q.get('auto') === '1'){
+  if (q.get('auto') === '1' && p.dir !== 'in' && !p.partner){
     const t = {id: uid(), date: today(), payer: cfg.me || 'a', split: 'prop', category: 'outros', method: 'Pix', card: null, installments: 1, desc: '', ...p};
     delete t._src; delete t._warn; if (!t.card){ t.installments = 1; }
     dispatch('tx', t); tab = 'extrato'; render();
     return toast(`Lançado: ${t.desc || 'gasto'} ${brl(t.amount)} — toque nele para ajustar`);
   }
+  if (p.partner) return openSettle(p.amount, p.settleFrom, {date: p.date, note: 'Pix entre vocês: registre como acerto.'});
   p._src = 'link'; openTx(null, p);
 }
 
@@ -731,10 +748,17 @@ async function handleIncoming(){
 /* ================= integração com o app Android ================= */
 const isAndroidApp = !!window.Android;
 function notifPending(){ try{ return isAndroidApp ? JSON.parse(Android.getPending()) : []; }catch(e){ return []; } }
-function launchNotif(id){
+function launchNotif(id, asExpense){
   const it = notifPending().find(x => x.id === id); if (!it) return toast('Essa compra já foi lançada ou ignorada');
   const p = parseNotif(it.text, it.app);
   if (!p.date) p.date = new Date(it.time).toLocaleDateString('sv-SE');
+  if (!asExpense && p.partner) return openSettle(p.amount, p.settleFrom, {date: p.date, notifId: id,
+    note: `Pix ${p.dir === 'in' ? 'recebido de' : 'enviado para'} ${esc(p.party || pname(p.dir === 'in' ? p.settleFrom : (p.settleFrom === 'a' ? 'b' : 'a')))}. Parece um acerto entre vocês.`});
+  if (!asExpense && p.dir === 'in') return openSheet(`<h3>Dinheiro recebido</h3>
+    <div class="big">${brl(p.amount)}</div><div class="mute">${esc(p.party ? 'de ' + p.party : it.app)}</div>
+    <div class="note">Isso parece uma <b>entrada</b> de dinheiro, não um gasto.</div>
+    <div class="actions"><button class="ghost" onclick="closeSheet();launchNotif('${esc(id)}', true)">Lançar como gasto</button><button onclick="closeSheet();ignoreNotif('${esc(id)}')">Ignorar</button></div>
+    <div class="actions"><button class="ghost" onclick="closeSheet();openSettle(${p.amount}, '${cfg.me === 'a' ? 'b' : 'a'}', {date:'${p.date}', notifId:'${esc(id)}'})">É acerto do casal</button></div>`);
   p._src = 'notif'; p._notifId = id; openTx(null, p);
 }
 function ignoreNotif(id){ Android.removePending(id); render(); }
@@ -743,9 +767,10 @@ function vNotifCard(){
   const list = notifPending(); if (!list.length) return '';
   return `<div class="card" style="border-color:var(--pri)"><h2>📲 Compras detectadas (${list.length})</h2>
     ${list.slice(0, 8).map(it => { const p = parseNotif(it.text, it.app); const when = new Date(it.time);
-      return `<div class="row"><div style="min-width:0"><div><b>${p.amount ? brl(p.amount) : '?'}</b> ${esc(p.desc || '')}</div>
+      const tag = p.partner ? '<span class="small ok">↔️ acerto</span> ' : p.dir === 'in' ? '<span class="small ok">⬇️ recebido</span> ' : '';
+      return `<div class="row"><div style="min-width:0"><div>${tag}<b>${p.amount ? brl(p.amount) : '?'}</b> ${esc(p.partner || p.dir === 'in' ? (p.party || '') : (p.desc || ''))}</div>
         <div class="small mute">${esc(it.app)} · ${when.toLocaleDateString('pt-BR', {day:'2-digit', month:'2-digit'})} ${when.toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'})}</div></div>
-        <span style="white-space:nowrap"><button class="sm" onclick="launchNotif('${esc(it.id)}')">Lançar</button> <button class="danger sm" onclick="ignoreNotif('${esc(it.id)}')">✕</button></span></div>`; }).join('')}
+        <span style="white-space:nowrap"><button class="sm" onclick="launchNotif('${esc(it.id)}')">${p.partner ? 'Acertar' : p.dir === 'in' ? 'Ver' : 'Lançar'}</button> <button class="danger sm" onclick="ignoreNotif('${esc(it.id)}')">✕</button></span></div>`; }).join('')}
     ${list.length > 1 ? `<div class="actions"><button class="ghost sm" onclick="ignoreAllNotif()">Ignorar todas</button></div>` : ''}</div>`;
 }
 function vAndroidCard(){
