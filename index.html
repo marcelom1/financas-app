@@ -86,7 +86,7 @@ input.money{font-size:28px;font-weight:700;text-align:center}
 #lock .pad{display:grid;grid-template-columns:repeat(3,72px);gap:14px;margin-top:8px}
 #lock .pad button{height:72px;border-radius:50%;background:var(--card);color:var(--ink);border:1px solid var(--line);font-size:26px;font-weight:500}
 #lock .pad button.x{background:none;border:0;font-size:15px;color:var(--mute)}
-#toast{position:fixed;left:50%;bottom:150px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:10px;font-size:14px;opacity:0;transition:.25s;pointer-events:none;z-index:30}
+#toast{position:fixed;left:50%;bottom:150px;transform:translateX(-50%);display:flex;align-items:center;max-width:92vw;white-space:nowrap;background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:10px;font-size:14px;opacity:0;transition:.25s;pointer-events:none;z-index:30}
 #toast.show{opacity:1}
 </style>
 </head>
@@ -109,7 +109,7 @@ input.money{font-size:28px;font-weight:700;text-align:center}
 
 <script>
 /* ================= utilidades ================= */
-const APP_VERSION = '2026.12.09-17';
+const APP_VERSION = '2026.12.09-18';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -125,7 +125,12 @@ function parseMoney(s){                                                // "1.234
   const v = Math.round(parseFloat(s) * 100); return isNaN(v) ? 0 : v;
 }
 const centsToInput = c => c ? (c / 100).toFixed(2).replace('.', ',') : '';
-function toast(msg){ const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 2200); }
+function toast(msg, action){
+  const t = $('#toast'); t.textContent = msg; t.style.pointerEvents = 'none';
+  if (action){ const b = document.createElement('button'); b.textContent = action.label; b.className = 'sm'; b.style.marginLeft = '12px';
+    b.onclick = () => { t.classList.remove('show'); action.fn(); }; t.appendChild(b); t.style.pointerEvents = 'auto'; }
+  t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => { t.classList.remove('show'); t.style.pointerEvents = 'none'; }, action ? 6000 : 2200);
+}
 
 /* ================= modelo de dados ================= */
 /* "IFOOD *RESTAURANTE 1234" e "Ifood *Restaurante" viram a mesma chave: "ifood restaurante" */
@@ -599,7 +604,7 @@ function saveTx(id){
   const m = val('method'), isCard = m.startsWith('card:'), old = id ? D().tx.find(x => x.id === id) : window._txExtra || {};
   dispatch('tx', {...old, id: id || uid(), amount, desc: $('#f_desc').value.trim(), category: val('cat'), payer: val('payer'), split: val('split'),
     date: $('#f_date').value || today(), method: isCard ? 'Cartão' : m, card: isCard ? m.slice(5) : null, installments: isCard ? Number($('#f_inst').value) : 1});
-  if (!id && window._notifId && isAndroidApp){ Android.removePending(window._notifId); window._notifId = null; }
+  if (!id && window._notifId){ removeNotif(window._notifId); window._notifId = null; }
   closeSheet();
   const firstYm = parts(D().tx.find(t => t.id === (id || D().tx[D().tx.length - 1].id)) || {date: today(), amount: 0})[0]?.ym || ymOf(today());
   if (!budgetToast(val('cat') || old.category, firstYm)) toast(old.fixedId && !id ? 'Conta marcada como paga' : 'Lançamento salvo');
@@ -677,7 +682,7 @@ function openSettle(amount, from, opt = {}){
 function saveSettle(){
   const amount = parseMoney($('#s_amount').value); if (amount <= 0) return toast('Informe o valor');
   const from = val('sfrom'); dispatch('settle', {id: uid(), from, to: from === 'a' ? 'b' : 'a', amount, date: $('#s_date').value || today()});
-  if (window._settleNotif && isAndroidApp){ Android.removePending(window._settleNotif); window._settleNotif = null; }
+  if (window._settleNotif){ removeNotif(window._settleNotif); window._settleNotif = null; }
   closeSheet(); toast('Acerto registrado');
 }
 
@@ -904,7 +909,7 @@ function openExtra(id, preset){
 function saveExtra(id){
   const amount = parseMoney($('#e_amount').value); if (amount <= 0) return toast('Informe o valor');
   dispatch('extra', {id: id || uid(), amount, desc: $('#e_desc').value.trim(), type: val('etype'), person: val('eperson'), date: $('#e_date').value || today()});
-  if (window._extraNotif && isAndroidApp){ Android.removePending(window._extraNotif); window._extraNotif = null; }
+  if (window._extraNotif){ removeNotif(window._extraNotif); window._extraNotif = null; }
   closeSheet(); toast('Entrada extra salva 💰');
 }
 function vExtrasCard(ym){
@@ -1247,7 +1252,33 @@ async function handleIncoming(){
 
 /* ================= integração com o app Android ================= */
 const isAndroidApp = !!window.Android;
-function notifPending(){ try{ return isAndroidApp ? JSON.parse(Android.getPending()) : []; }catch(e){ return []; } }
+const lsGet = k => { try{ return JSON.parse(localStorage.getItem(k) || '[]'); }catch(e){ return []; } };
+const lsSet = (k, v) => localStorage.setItem(k, JSON.stringify(v));
+function notifPending(){
+  let nat = []; try{ nat = isAndroidApp ? JSON.parse(Android.getPending()) : []; }catch(e){}
+  const ids = new Set(nat.map(x => x.id));
+  return [...nat, ...lsGet('notifRestored').filter(x => !ids.has(x.id))].sort((x, y) => y.time - x.time);
+}
+/* tira da lista de pendentes (quando lança ou ignora) */
+function removeNotif(id){ if (isAndroidApp) Android.removePending(id); lsSet('notifRestored', lsGet('notifRestored').filter(x => x.id !== id)); }
+const ignoredList = () => lsGet('notifIgnored').filter(x => Date.now() - x.ignoredAt < 30 * 864e5);
+function keepIgnored(items){ lsSet('notifIgnored', [...items.map(x => ({...x, ignoredAt: Date.now()})), ...ignoredList().filter(x => !items.some(i => i.id === x.id))].slice(0, 60)); }
+function restoreNotif(ids){
+  const ig = ignoredList(), back = ig.filter(x => ids.includes(x.id));
+  lsSet('notifIgnored', ig.filter(x => !ids.includes(x.id)));
+  lsSet('notifRestored', [...back.map(({ignoredAt, ...x}) => x), ...lsGet('notifRestored').filter(x => !ids.includes(x.id))]);
+  render();
+}
+function openIgnored(){
+  const list = ignoredList();
+  openSheet(`<h3>Compras ignoradas</h3><div class="small mute" style="margin-bottom:8px">Ficam aqui por 30 dias (só neste celular). Recupere para lançar depois.</div>
+    ${list.length ? list.map(it => { const p = parseNotif(it.text, it.app), w = new Date(it.time);
+      return `<div class="row"><div style="min-width:0"><div><b>${p.amount ? brl(p.amount) : '?'}</b> ${esc(p.desc || p.party || '')}</div>
+        <div class="small mute">${esc(it.app)} · ${w.toLocaleDateString('pt-BR', {day:'2-digit', month:'2-digit'})} ${w.toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'})}</div></div>
+        <button class="sm" onclick="restoreNotif(['${esc(it.id)}']);openIgnored();toast('Voltou para Compras detectadas')">Recuperar</button></div>`; }).join('')
+      : '<div class="empty">Nenhuma compra ignorada nos últimos 30 dias.</div>'}
+    <div class="actions"><button class="ghost" onclick="closeSheet()">Fechar</button></div>`);
+}
 function launchNotif(id, asExpense){
   const it = notifPending().find(x => x.id === id); if (!it) return toast('Essa compra já foi lançada ou ignorada');
   const p = parseNotif(it.text, it.app); p._raw = `${it.app}: ${it.text}`;
@@ -1262,8 +1293,16 @@ function launchNotif(id, asExpense){
     <div class="actions"><button onclick="closeSheet();openExtra(null, {amount:${p.amount}, desc:${esc(JSON.stringify(p.party || ''))}, date:'${p.date}', person:'${cfg.me || 'a'}', type:'outro', _src:'notif', _notifId:'${esc(id)}'})">💰 Lançar como entrada extra</button></div>`);
   p._src = 'notif'; p._notifId = id; openTx(null, p);
 }
-function ignoreNotif(id){ Android.removePending(id); render(); }
-function ignoreAllNotif(){ if (confirm('Ignorar todas as compras detectadas?')){ Android.clearPending(); render(); } }
+function ignoreNotif(id){
+  const it = notifPending().find(x => x.id === id); if (it) keepIgnored([it]);
+  removeNotif(id); render();
+  toast('Compra ignorada', {label: 'Desfazer', fn: () => restoreNotif([id])});
+}
+function ignoreAllNotif(){
+  const all = notifPending(); if (!confirm(`Ignorar as ${all.length} compras detectadas? Dá para recuperar depois em "Ver ignoradas".`)) return;
+  keepIgnored(all); if (isAndroidApp) Android.clearPending(); lsSet('notifRestored', []); render();
+  toast(`${all.length} compras ignoradas`, {label: 'Desfazer', fn: () => restoreNotif(all.map(x => x.id))});
+}
 function vNotifCard(){
   const list = notifPending(); if (!list.length) return '';
   return `<div class="card" style="border-color:var(--pri)"><h2>📲 Compras detectadas (${list.length})</h2>
@@ -1273,7 +1312,7 @@ function vNotifCard(){
       return `<div class="row"><div style="min-width:0"><div>${tag}<b>${p.amount ? brl(p.amount) : '?'}</b> ${esc(p.partner || p.dir === 'in' ? (p.party || '') : (p.desc || ''))}</div>
         <div class="small mute">${esc(it.app)} · ${when.toLocaleDateString('pt-BR', {day:'2-digit', month:'2-digit'})} ${when.toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'})}</div></div>
         <span style="white-space:nowrap"><button class="sm" onclick="launchNotif('${esc(it.id)}')">${p.partner ? 'Acertar' : p.dir === 'in' ? 'Ver' : 'Lançar'}</button> <button class="danger sm" onclick="ignoreNotif('${esc(it.id)}')">✕</button></span></div>`; }).join('')}
-    ${list.length > 1 ? `<div class="actions"><button class="ghost sm" onclick="ignoreAllNotif()">Ignorar todas</button></div>` : ''}</div>`;
+    <div class="actions">${list.length > 1 ? `<button class="ghost sm" onclick="ignoreAllNotif()">Ignorar todas</button>` : ''}${ignoredList().length ? `<button class="ghost sm" onclick="openIgnored()">Ver ignoradas (${ignoredList().length})</button>` : ''}</div></div>`;
 }
 function vAndroidCard(){
   if (!isAndroidApp) return '';
@@ -1286,6 +1325,7 @@ function vAndroidCard(){
     ${hasBat ? step(bat, 'Funcionar com a tela desligada', `<button class="sm" onclick="Android.requestIgnoreBattery()">Permitir</button>`)
       : step(false, 'Bateria: em Configurações → Apps → Finanças → Bateria, escolha <b>Sem restrições</b>', `<button class="sm ghost" onclick="Android.openAppInfo()">Abrir</button>`)}
     ${ok ? '' : `<div class="small mute" style="margin-top:6px">Se "Ler notificações" disser que é <b>configuração restrita</b>: <a href="#" onclick="Android.openAppInfo();return false" style="color:var(--pri)">abra as informações do app</a>, toque em ⋮ e em "Permitir configurações restritas".</div>`}
+    ${ignoredList().length ? `<div class="actions"><button class="ghost sm" onclick="openIgnored()">Compras ignoradas (${ignoredList().length})</button></div>` : ''}
     <label>Lembrete de contas a vencer (1 dia antes e no dia, às 9h)</label>
     ${typeof Android.setReminders === 'function' ? `<div class="seg">${[['mine','Só as minhas'],['all','Do casal'],['off','Desligado']].map(([v, l]) => `<button class="chip ${remMode() === v ? 'on' : ''}" onclick="setRemind('${v}')">${l}</button>`).join('')}</div>
       ${remMode() !== 'off' ? (() => { const u = upcomingDues().slice(0, 3); return u.length ? `<div class="small mute" style="margin-top:6px">Próximos: ${u.map(x => `${esc(x.label)} (${fmtDate(x.date)})`).join(', ')}</div>` : ''; })() : ''}`
