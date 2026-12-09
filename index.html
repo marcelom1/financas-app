@@ -95,7 +95,7 @@ input.money{font-size:28px;font-weight:700;text-align:center}
 
 <script>
 /* ================= utilidades ================= */
-const APP_VERSION = '2026.12.09-4';
+const APP_VERSION = '2026.12.09-5';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -371,7 +371,7 @@ function vAjustes(){
   <div class="card"><h2>Pessoas</h2>
     <label>Nome da pessoa A</label><input id="na" value="${esc(d.people.a.name)}">
     <label>Nome da pessoa B</label><input id="nb" value="${esc(d.people.b.name)}">
-    <label>Quem está usando este celular?</label>
+    <label id="meSel">Quem está usando este celular?</label>
     <div class="seg">${['a','b'].map(k => `<button class="chip ${cfg.me === k ? 'on' : ''}" onclick="cfg.me='${k}';saveCfg();render()">${esc(pname(k))}</button>`).join('')}</div>
     <div class="actions"><button onclick="dispatch('people',{a:{name:$('#na').value.trim()||'Pessoa A'},b:{name:$('#nb').value.trim()||'Pessoa B'}});toast('Nomes salvos')">Salvar nomes</button></div></div>
   <div class="card"><h2>Rendas (salário líquido)</h2>
@@ -539,7 +539,8 @@ function openCard(id){
   openSheet(`<h3>${id ? 'Editar' : 'Novo'} cartão</h3>
     <label>Nome</label><input id="c_name" value="${esc(c.name || '')}" placeholder="ex: Nubank">
     <label>Dono do cartão</label>${seg('cowner', whoOpts(), c.owner)}
-    <label>4 últimos dígitos (para reconhecer as notificações)</label><input id="c_last4" inputmode="numeric" maxlength="4" value="${esc(c.last4 || '')}" placeholder="ex: 1234">
+    <label>4 últimos dígitos (opcional)</label><input id="c_last4" inputmode="numeric" maxlength="4" value="${esc(c.last4 || '')}" placeholder="ex: 1234">
+    <div class="small mute" style="margin-top:4px">Só precisa se a mesma pessoa tiver dois cartões do mesmo banco. Use no nome o nome do banco (ex: Nubank) para o app reconhecer as notificações.</div>
     <div class="grid2"><div><label>Dia que fecha</label><input id="c_close" type="number" min="1" max="31" value="${c.closingDay}"></div>
     <div><label>Dia que vence</label><input id="c_due" type="number" min="1" max="31" value="${c.dueDay}"></div></div>
     <div class="note">Compras feitas a partir do dia do fechamento vão para a fatura seguinte. Cada fatura aparece no mês em que <b>vence</b>.</div>
@@ -623,7 +624,7 @@ const cleanName = s => s.replace(/\s+/g, ' ').replace(/^[\s\-–:*]+|[\s\-–:.,
 const titleCase = s => s === s.toUpperCase() ? s.toLowerCase().replace(/(^|[\s*])([^\s*])/g, (m, a, b) => a + b.toUpperCase()) : s;
 
 /* Entende textos como "Compra de R$ 45,90 APROVADA em PADARIA X para o cartão com final 1234" */
-function parseNotif(raw){
+function parseNotif(raw, appName){
   const text = String(raw || '').replace(/\r/g, '').replace(/[ \t]+/g, ' ');
   const out = {};
   const m = text.match(/R\$\s*([\d.]+,\d{2})/i) || text.match(/\b(\d{1,3}(?:\.\d{3})*,\d{2})\b/);
@@ -650,9 +651,19 @@ function parseNotif(raw){
   for (const re of tries){ const r = text.match(re); if (r && /[a-zà-ú]{2}/i.test(r[1]) && !/^(seu|sua|o |a )?cart[aã]o/i.test(r[1])){ name = cleanName(r[1]); break; } }
   if (name) out.desc = titleCase(name);
   // cartão / forma de pagamento
-  const cards = D().cards;
+  // quem pagou: quem é dono do celular que recebeu a notificação. Cartão: pelo final (se cadastrado),
+  // senão pelo nome do banco/app (notificação do Nubank -> cartão "Nubank" dessa pessoa).
+  const me = cfg.me || 'a', cards = D().cards, mine = cards.filter(c => c.owner === me);
+  const norm = v => String(v || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '');
+  const isDebit = /d[eé]bito/i.test(text);
   let card = fin && cards.find(c => c.last4 && c.last4 === fin[1]);
-  if (!card && !isPix && /cr[eé]dito/i.test(text)){ const mine = cards.filter(c => c.owner === (cfg.me || 'a')); if (mine.length === 1) card = mine[0]; }
+  if (!card && !isPix && !isDebit){
+    const app = norm(appName), byName = c => { const n = norm(c.name); return n && ((app && (app.includes(n) || n.includes(app))) || norm(text).includes(n)); };
+    const cands = mine.filter(byName);
+    if (cands.length === 1) card = cands[0];
+    else if (!cands.length && !appName && mine.length === 1 && /cr[eé]dito|cart[aã]o|fatura|parcel/i.test(text)) card = mine[0];
+  }
+  if (appName || isAndroidApp) out.payer = me;
   if (card){ out.card = card.id; out.payer = card.owner; out.method = 'Cartão'; }
   else { out.method = isPix ? 'Pix' : /d[eé]bito/i.test(text) ? 'Débito' : /boleto/i.test(text) ? 'Boleto' : undefined; }
   out.category = guessCat(out.desc);
@@ -722,7 +733,7 @@ const isAndroidApp = !!window.Android;
 function notifPending(){ try{ return isAndroidApp ? JSON.parse(Android.getPending()) : []; }catch(e){ return []; } }
 function launchNotif(id){
   const it = notifPending().find(x => x.id === id); if (!it) return toast('Essa compra já foi lançada ou ignorada');
-  const p = parseNotif(it.text);
+  const p = parseNotif(it.text, it.app);
   if (!p.date) p.date = new Date(it.time).toLocaleDateString('sv-SE');
   p._src = 'notif'; p._notifId = id; openTx(null, p);
 }
@@ -731,7 +742,7 @@ function ignoreAllNotif(){ if (confirm('Ignorar todas as compras detectadas?')){
 function vNotifCard(){
   const list = notifPending(); if (!list.length) return '';
   return `<div class="card" style="border-color:var(--pri)"><h2>📲 Compras detectadas (${list.length})</h2>
-    ${list.slice(0, 8).map(it => { const p = parseNotif(it.text); const when = new Date(it.time);
+    ${list.slice(0, 8).map(it => { const p = parseNotif(it.text, it.app); const when = new Date(it.time);
       return `<div class="row"><div style="min-width:0"><div><b>${p.amount ? brl(p.amount) : '?'}</b> ${esc(p.desc || '')}</div>
         <div class="small mute">${esc(it.app)} · ${when.toLocaleDateString('pt-BR', {day:'2-digit', month:'2-digit'})} ${when.toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'})}</div></div>
         <span style="white-space:nowrap"><button class="sm" onclick="launchNotif('${esc(it.id)}')">Lançar</button> <button class="danger sm" onclick="ignoreNotif('${esc(it.id)}')">✕</button></span></div>`; }).join('')}
@@ -740,13 +751,16 @@ function vNotifCard(){
 function vAndroidCard(){
   if (!isAndroidApp) return '';
   const ok = Android.hasNotifAccess();
-  return `<div class="card"><h2>Leitura automática de compras</h2>
-    ${ok ? '<div class="ok">✅ Ativa. Compras dos apps de banco aparecem no Início para lançar com um toque.</div>'
-      : `<div>Permita que o app leia as notificações para detectar as compras dos bancos sozinho.</div>
-        <div class="actions"><button onclick="Android.openNotifSettings()">Permitir acesso às notificações</button></div>
-        <div class="note">Se o Android disser que a configuração é <b>restrita</b>: toque abaixo, depois nos <b>⋮ (três pontinhos)</b> no canto de cima e em <b>"Permitir configurações restritas"</b>. Depois tente de novo.
-        <div class="actions"><button class="ghost sm" onclick="Android.openAppInfo()">Abrir informações do app</button></div></div>`}
-    <div class="small mute" style="margin-top:8px">As notificações são lidas só no celular. WhatsApp, Telegram e e-mail são ignorados. Versão ${esc(Android.version())}</div></div>`;
+  const hasBat = typeof Android.isIgnoringBattery === 'function', bat = hasBat && Android.isIgnoringBattery();
+  const step = (done, txt, btn) => `<div class="row"><span>${done ? '✅' : '⬜'} ${txt}</span>${done ? '' : btn}</div>`;
+  return `<div class="card"><h2>Configurar este celular</h2>
+    ${step(!!cfg.me, cfg.me ? `Este celular é de <b>${esc(pname(cfg.me))}</b>` : 'Escolha de quem é este celular', `<button class="sm" onclick="document.getElementById('meSel').scrollIntoView({behavior:'smooth'})">Escolher</button>`)}
+    ${step(ok, 'Ler notificações dos bancos', `<button class="sm" onclick="Android.openNotifSettings()">Permitir</button>`)}
+    ${hasBat ? step(bat, 'Funcionar com a tela desligada', `<button class="sm" onclick="Android.requestIgnoreBattery()">Permitir</button>`)
+      : step(false, 'Bateria: em Configurações → Apps → Finanças → Bateria, escolha <b>Sem restrições</b>', `<button class="sm ghost" onclick="Android.openAppInfo()">Abrir</button>`)}
+    ${ok ? '' : `<div class="small mute" style="margin-top:6px">Se "Ler notificações" disser que é <b>configuração restrita</b>: <a href="#" onclick="Android.openAppInfo();return false" style="color:var(--pri)">abra as informações do app</a>, toque em ⋮ e em "Permitir configurações restritas".</div>`}
+    <div class="small mute" style="margin-top:8px">${ok ? 'Compras detectadas aparecem no Início para lançar com um toque. ' : ''}As notificações são lidas só neste celular; WhatsApp, Telegram e e-mail são ignorados. App ${esc(Android.version())}</div>
+  </div>`;
 }
 
 /* ---- atualização automática do app Android ---- */
