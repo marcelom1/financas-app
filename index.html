@@ -44,7 +44,7 @@ button.sm{padding:6px 10px;font-size:13px}
 .iconbtn{background:var(--card);color:var(--ink);border:1px solid var(--line);width:38px;height:38px;padding:0;border-radius:50%}
 nav{position:fixed;bottom:0;left:0;right:0;background:var(--card);border-top:1px solid var(--line);display:flex;padding:6px 6px calc(6px + env(safe-area-inset-bottom));z-index:6}
 nav button{flex:1;background:none;color:var(--mute);font-size:11px;font-weight:500;padding:4px;display:flex;flex-direction:column;align-items:center;gap:2px}
-nav button span{font-size:20px}
+nav button span{font-size:20px;position:relative}
 nav button.on{color:var(--pri)}
 #fab{position:fixed;right:18px;bottom:calc(84px + env(safe-area-inset-bottom));width:58px;height:58px;border-radius:50%;font-size:30px;padding:0;box-shadow:0 6px 18px rgba(0,0,0,.25);z-index:7}
 .bar{height:8px;background:var(--line);border-radius:9px;overflow:hidden;margin-top:4px}
@@ -121,7 +121,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.09-23';
+const APP_VERSION = '2026.12.09-24';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -342,6 +342,8 @@ function render(){
   if (!cfg) return renderSetup();
   try{ pushReminders(); }catch(e){}
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.v === tab));
+  try{ const n = notifPending().length, eb = document.querySelector('nav [data-v=extrato] span');
+    eb.innerHTML = '📋' + (n ? `<i style="position:absolute;top:-4px;right:-14px;background:var(--bad);color:#fff;font-style:normal;font-size:10px;font-weight:700;border-radius:9px;padding:1px 5px">${n}</i>` : ''); }catch(e){}
   $('#fab').style.display = tab === 'ajustes' ? 'none' : '';
   $('#app').innerHTML = ({home:vHome, extrato:vExtrato, cartoes:vCartoes, reservas:vReservas, ajustes:vAjustes})[tab]();
 }
@@ -413,9 +415,13 @@ function txList(){
     (ps.length ? ps.map(txRow).join('') : `<div class="empty">${fQ || fP || fC ? 'Nada encontrado.' : 'Nada lançado neste mês. Toque no + para começar.'}</div>`);
 }
 function setFP(v){ fP = v; render(); }
+let extrMode = 'tx';
 function vExtrato(){
+  const nPend = notifPending().length;
+  const tabs = `<div class="seg" style="margin-bottom:12px"><button class="chip ${extrMode === 'tx' ? 'on' : ''}" onclick="extrMode='tx';render()">📋 Lançamentos</button><button class="chip ${extrMode === 'inbox' ? 'on' : ''}" onclick="extrMode='inbox';render()">📥 Detectadas${nPend ? ` (${nPend})` : ''}</button></div>`;
+  if (extrMode === 'inbox') return tabs + vInbox();
   const st = D().settlements.filter(s => ymOf(s.date) === curYm);
-  return monthNav() + `<div class="card"><h2>Lançamentos</h2>
+  return tabs + monthNav() + `<div class="card"><h2>Lançamentos</h2>
     <input id="fq" placeholder="🔎 Buscar descrição ou categoria" value="${esc(fQ)}" oninput="fQ=this.value;$('#txList').innerHTML=txList()" style="margin-bottom:8px">
     <div class="seg" style="margin-bottom:8px">${[['', 'Todos'], ['a', esc(pname('a'))], ['b', esc(pname('b'))]].map(([v, l]) => `<button class="chip ${fP === v ? 'on' : ''}" onclick="setFP('${v}')">${l}</button>`).join('')}</div>
     <select onchange="fC=this.value;render()" style="margin-bottom:8px"><option value="">Todas as categorias</option>${D().categories.map(c => `<option value="${esc(c.id)}" ${fC === c.id ? 'selected' : ''}>${esc(c.icon)} ${esc(c.name)}</option>`).join('')}</select>
@@ -1406,6 +1412,33 @@ function ignoreAllNotif(){
   keepIgnored(all); if (isAndroidApp) Android.clearPending(); lsSet('notifRestored', []); render();
   toast(`${all.length} compras ignoradas`, {label: 'Desfazer', fn: () => restoreNotif(all.map(x => x.id))});
 }
+function notifRow(it){
+  const p = parseNotif(it.text, it.app); const when = new Date(it.time);
+  const dupT = p.dir !== 'in' && !p.partner && findDup(p.amount, p.date || new Date(it.time).toLocaleDateString('sv-SE'));
+  const tag = p.partner ? '<span class="small ok">↔️ acerto</span> ' : p.dir === 'in' ? '<span class="small ok">⬇️ recebido</span> ' : dupT ? '<span class="small warn">⚠️ já lançado?</span> ' : '';
+  return `<div class="row"><div style="min-width:0"><div>${tag}<b>${p.amount ? brl(p.amount) : '?'}</b> ${esc(p.partner || p.dir === 'in' ? (p.party || '') : (p.desc || ''))}</div>
+    <div class="small mute">${esc(it.app)} · ${when.toLocaleDateString('pt-BR', {day:'2-digit', month:'2-digit'})} ${when.toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'})}</div></div>
+    <span style="white-space:nowrap"><button class="sm" onclick="launchNotif('${esc(it.id)}')">${p.partner ? 'Acertar' : p.dir === 'in' ? 'Ver' : 'Lançar'}</button> <button class="danger sm" onclick="ignoreNotif('${esc(it.id)}')">✕</button></span></div>`;
+}
+const fmtWhen = t => { const w = new Date(t); return `${w.toLocaleDateString('pt-BR', {day:'2-digit', month:'2-digit'})} ${w.toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'})}`; };
+/* aba "Detectadas" do Extrato: tudo que veio das notificações */
+function vInbox(){
+  const pend = notifPending(), autos = autoLog().slice(0, 30), ign = ignoredList();
+  const hasApp = isAndroidApp || pend.length || autos.length || ign.length;
+  return `<div class="card"><h2>⏳ Aguardando você (${pend.length})</h2>
+      ${pend.length ? pend.map(notifRow).join('') : `<div class="empty">${hasApp ? 'Nenhuma compra esperando. 🎉' : 'As compras lidas das notificações aparecem aqui (app Android).'}</div>`}
+      ${pend.length > 1 ? '<div class="actions"><button class="ghost sm" onclick="ignoreAllNotif()">Ignorar todas</button></div>' : ''}</div>
+    <div class="card"><h2>⚡ Lançadas automaticamente</h2>
+      ${autos.length ? autos.map(x => { const exists = D().tx.some(t => t.id === x.txId);
+        return `<div class="row"><div style="min-width:0" ${exists ? `onclick="openTx('${esc(x.txId)}')"` : ''}><div><b>${brl(x.amount)}</b> ${esc(x.desc)}${exists ? '' : ' <span class="small mute">(apagado)</span>'}</div>
+          <div class="small mute">${catOf(x.cat).icon} ${esc(catOf(x.cat).name)} · ${fmtWhen(x.at)}</div></div>
+          ${exists ? `<button class="ghost sm" onclick="undoAuto('${esc(x.txId)}')">Desfazer</button>` : ''}</div>`; }).join('') : '<div class="empty">Nenhuma ainda.</div>'}</div>
+    <div class="card"><h2>🗑️ Ignoradas (últimos 30 dias)</h2>
+      ${ign.length ? ign.map(it => { const p = parseNotif(it.text, it.app);
+        return `<div class="row"><div style="min-width:0"><div><b>${p.amount ? brl(p.amount) : '?'}</b> ${esc(p.desc || p.party || '')}</div>
+          <div class="small mute">${esc(it.app)} · ${fmtWhen(it.time)}</div></div>
+          <button class="sm" onclick="restoreNotif(['${esc(it.id)}']);toast('Voltou para Aguardando você')">Recuperar</button></div>`; }).join('') : '<div class="empty">Nenhuma ignorada.</div>'}</div>`;
+}
 function vNotifCard(){
   const list = notifPending(); if (!list.length) return '';
   return `<div class="card" style="border-color:var(--pri)"><h2>📲 Compras detectadas (${list.length})</h2>
@@ -1415,7 +1448,7 @@ function vNotifCard(){
       return `<div class="row"><div style="min-width:0"><div>${tag}<b>${p.amount ? brl(p.amount) : '?'}</b> ${esc(p.partner || p.dir === 'in' ? (p.party || '') : (p.desc || ''))}</div>
         <div class="small mute">${esc(it.app)} · ${when.toLocaleDateString('pt-BR', {day:'2-digit', month:'2-digit'})} ${when.toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'})}</div></div>
         <span style="white-space:nowrap"><button class="sm" onclick="launchNotif('${esc(it.id)}')">${p.partner ? 'Acertar' : p.dir === 'in' ? 'Ver' : 'Lançar'}</button> <button class="danger sm" onclick="ignoreNotif('${esc(it.id)}')">✕</button></span></div>`; }).join('')}
-    <div class="actions">${list.length > 1 ? `<button class="ghost sm" onclick="ignoreAllNotif()">Ignorar todas</button>` : ''}${ignoredList().length ? `<button class="ghost sm" onclick="openIgnored()">Ver ignoradas (${ignoredList().length})</button>` : ''}</div></div>`;
+    <div class="actions">${list.length > 1 ? `<button class="ghost sm" onclick="ignoreAllNotif()">Ignorar todas</button>` : ''}<button class="ghost sm" onclick="tab='extrato';extrMode='inbox';render();scrollTo(0,0)">Ver todas / ignoradas</button></div></div>`;
 }
 function vAndroidCard(){
   if (!isAndroidApp) return '';
@@ -1428,7 +1461,7 @@ function vAndroidCard(){
     ${hasBat ? step(bat, 'Funcionar com a tela desligada', `<button class="sm" onclick="Android.requestIgnoreBattery()">Permitir</button>`)
       : step(false, 'Bateria: em Configurações → Apps → Finanças → Bateria, escolha <b>Sem restrições</b>', `<button class="sm ghost" onclick="Android.openAppInfo()">Abrir</button>`)}
     ${ok ? '' : `<div class="small mute" style="margin-top:6px">Se "Ler notificações" disser que é <b>configuração restrita</b>: <a href="#" onclick="Android.openAppInfo();return false" style="color:var(--pri)">abra as informações do app</a>, toque em ⋮ e em "Permitir configurações restritas".</div>`}
-    ${ignoredList().length ? `<div class="actions"><button class="ghost sm" onclick="openIgnored()">Compras ignoradas (${ignoredList().length})</button></div>` : ''}
+    <div class="actions"><button class="ghost sm" onclick="tab='extrato';extrMode='inbox';render();scrollTo(0,0)">📥 Compras detectadas, automáticas e ignoradas</button></div>
     ${typeof Android.claimPending === 'function' ? `<label style="display:flex;gap:8px;align-items:flex-start;font-size:14px;color:var(--ink);font-weight:500;margin-top:14px"><input type="checkbox" style="width:auto;margin-top:3px" ${autoOn() ? 'checked' : ''} onchange="localStorage.setItem('autoLaunch', this.checked ? '1' : '0');render()"> <span>Lançar sozinho as compras de estabelecimentos com categoria 📌 fixa, mesmo com o app fechado<br><span class="small mute">Pix recebido, acerto do casal, possível duplicado e empresas sem categoria fixa continuam esperando você. Dá para escolher empresa por empresa em Estabelecimentos.</span></span></label>
     ${autoOn() ? `<label>Ao fixar a categoria de um estabelecimento novo</label><div class="seg">${[[true, '⚡ Já fica automático'], [false, '✋ Só se eu marcar']].map(([v, l]) => `<button class="chip ${autoDefault() === v ? 'on' : ''}" onclick="dispatch('settings',{autoDefault:${v}})">${l}</button>`).join('')}</div>` : ''}` : ''}
     <label>Lembrete de contas a vencer (1 dia antes e no dia, às 9h)</label>
