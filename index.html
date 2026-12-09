@@ -108,9 +108,20 @@ input.money{font-size:28px;font-weight:700;text-align:center}
 <div id="toast"></div>
 
 <script>
+/* se algo der errado ao abrir, mostra o erro na tela em vez de travar */
+window.addEventListener('error', ev => {
+  try{
+    const app = document.getElementById('app'); if (!app || (app.innerHTML && app.innerHTML.length > 200)) return;
+    document.getElementById('lock')?.classList.remove('on');
+    app.innerHTML = '<div class="card"><h2>Algo deu errado ao abrir</h2><div class="small" style="white-space:pre-wrap">' + String(ev.message || ev.error).replace(/</g, '&lt;') + '</div>' +
+      '<div class="actions"><button onclick="location.reload()">Recarregar</button></div><div class="small mute" style="margin-top:8px">Se continuar, mande um print disso.</div></div>';
+  }catch(e){}
+});
+</script>
+<script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.09-21';
+const APP_VERSION = '2026.12.09-22';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
