@@ -100,7 +100,7 @@ input.money{font-size:28px;font-weight:700;text-align:center}
 
 <script>
 /* ================= utilidades ================= */
-const APP_VERSION = '2026.12.09-8';
+const APP_VERSION = '2026.12.09-9';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -119,6 +119,11 @@ const centsToInput = c => c ? (c / 100).toFixed(2).replace('.', ',') : '';
 function toast(msg){ const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 2200); }
 
 /* ================= modelo de dados ================= */
+/* "IFOOD *RESTAURANTE 1234" e "Ifood *Restaurante" viram a mesma chave: "ifood restaurante" */
+function merchantKey(desc){
+  return String(desc || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(w => w && !/^\d+$/.test(w)).join(' ').trim();
+}
 const DEFAULT_CATS = [
   ['moradia','🏠','Moradia'],['mercado','🛒','Mercado'],['contas','💡','Contas da casa'],['transporte','🚗','Transporte'],
   ['comida','🍔','Restaurante/Delivery'],['lazer','🎉','Lazer'],['saude','💊','Saúde'],['compras','🛍️','Compras'],
@@ -147,6 +152,11 @@ function applyOp(d, op){
     case 'cat': up('categories', p); break;
     case 'delCat': del('categories', p.id); if (d.budgets) delete d.budgets[p.id]; break;
     case 'budgets': d.budgets = {...p}; break;
+    case 'merchant':
+      d.merchants = {...(d.merchants || {}), [p.key]: {name: p.name, category: p.category}};
+      if (p.applyAll) d.tx = d.tx.map(t => !t.fixedId && merchantKey(t.desc) === p.key ? {...t, category: p.category} : t);
+      break;
+    case 'delMerchant': d.merchants = {...(d.merchants || {})}; delete d.merchants[p.key]; break;
   }
   return d;
 }
@@ -312,7 +322,8 @@ function vHome(){
     ${pend.length ? pend.map(f => `<div class="row"><div><div>${catOf(f.category).icon} ${esc(f.desc)}</div><div class="small mute">vence dia ${f.dueDay} · ${brl(f.amount)}</div></div><button class="sm" onclick="openPayFixed('${f.id}')">Paguei</button></div>`).join('')
       : `<div class="empty">${d.fixed.length ? 'Todas as fixas deste mês estão pagas ✅' : 'Nenhuma despesa fixa cadastrada.'}</div>`}
   </div>
-  ${vCatCard(curYm)}`;
+  ${vCatCard(curYm)}
+  ${unclassified().length ? `<div class="card"><div class="row" style="padding:0"><span>🏷️ ${unclassified().length} estabelecimento(s) sem categoria</span><button class="sm" onclick="mQ='';openMerchants()">Classificar</button></div></div>` : ''}`;
 }
 
 function txRow(p){
@@ -393,6 +404,9 @@ function vAjustes(){
   <div class="card"><h2>Cartões</h2>
     ${d.cards.map(c => `<div class="row" onclick="openCard('${c.id}')"><span><span class="dot ${c.owner}"></span>${esc(c.name)}</span><span class="small mute">fecha ${c.closingDay} · vence ${c.dueDay} ›</span></div>`).join('') || '<div class="empty">Nenhum cartão.</div>'}
     <div class="actions"><button onclick="openCard()">+ Cartão</button></div></div>
+  <div class="card"><h2>Estabelecimentos</h2>
+    <div>${merchantList().length} empresa(s) conhecida(s)${unclassified().length ? ` · <span class="warn">${unclassified().length} sem categoria</span>` : ''}</div>
+    <div class="actions"><button class="ghost" onclick="openMerchants()">Ver e classificar</button></div></div>
   <div class="card"><h2>Categorias e limites</h2>
     ${d.categories.map(c => `<div class="row" onclick="openCat('${c.id}')"><span>${esc(c.icon)} ${esc(c.name)}</span><span class="small mute">${(d.budgets || {})[c.id] ? 'limite ' + brl(d.budgets[c.id]) : 'sem limite'} ›</span></div>`).join('')}
     <div class="actions"><button class="ghost" onclick="openCat()">+ Categoria</button><button class="ghost" onclick="openBudgets()">Editar limites</button></div></div>
@@ -501,8 +515,9 @@ function openTx(id, preset){
   $('[data-name=split]').addEventListener('change', hint); $('#f_amount').addEventListener('input', hint); $('#f_date').addEventListener('change', hint);
   if (!id) $('#f_desc').addEventListener('change', () => {          // repete categoria/divisão da última vez com essa descrição
     const q = $('#f_desc').value.trim().toLowerCase(); if (!q) return;
-    const last = D().tx.filter(x => (x.desc || '').toLowerCase() === q).sort((x, y) => y.date.localeCompare(x.date))[0];
-    if (last){ setChip('cat', last.category); setChip('split', last.split); }
+    setChip('cat', guessCat(q));
+    const last = D().tx.filter(x => merchantKey(x.desc) === merchantKey(q)).sort((x, y) => y.date.localeCompare(x.date))[0];
+    if (last) setChip('split', last.split);
   });
   hint(); if (!id && !src) setTimeout(() => $('#f_amount').focus(), 100);
 }
@@ -607,6 +622,53 @@ function saveSaving(sign){
   closeSheet(); toast('Reserva atualizada');
 }
 
+
+/* ================= estabelecimentos ================= */
+function merchantList(){
+  const ms = D().merchants || {}, map = {};
+  D().tx.filter(t => t.desc && !t.fixedId).sort((x, y) => x.date.localeCompare(y.date)).forEach(t => {
+    const k = merchantKey(t.desc); if (!k) return;
+    const m = map[k] || (map[k] = {key: k, name: titleCase(t.desc.replace(/[\s*#-]+\d+$/, '').trim()), count: 0, total: 0});
+    m.count++; m.total += t.amount; m.lastCat = t.category; m.last = t.date;
+  });
+  Object.entries(ms).forEach(([k, v]) => { const m = map[k] || (map[k] = {key: k, name: v.name, count: 0, total: 0}); m.name = v.name || m.name; m.setCat = v.category; });
+  return Object.values(map).map(m => ({...m, category: m.setCat || m.lastCat || 'outros', defined: !!m.setCat}));
+}
+const unclassified = () => merchantList().filter(m => !m.defined && m.category === 'outros');
+let mQ = '';
+function openMerchants(){
+  const draw = () => {
+    const q = merchantKey(mQ);
+    const list = merchantList().filter(m => !q || m.key.includes(q))
+      .sort((x, y) => ((x.category === 'outros' && !x.defined) ? 0 : 1) - ((y.category === 'outros' && !y.defined) ? 0 : 1) || y.count - x.count);
+    $('#mList').innerHTML = list.length ? list.map(m => { const c = catOf(m.category), pend = m.category === 'outros' && !m.defined;
+      return `<div class="tx" onclick="openMerchant('${esc(m.key)}')"><div class="em">${c.icon}</div><div class="mid"><div>${esc(m.name)}</div>
+        <div class="small mute">${m.count} compra(s) · ${brl(m.total)}</div></div>
+        <div style="text-align:right"><div class="small ${pend ? 'warn' : ''}">${pend ? 'classificar' : esc(c.name)}</div><div class="small mute">${m.defined ? '📌 fixo' : pend ? '' : 'aprendido'}</div></div></div>`; }).join('')
+      : '<div class="empty">Nenhum estabelecimento ainda. Eles aparecem aqui conforme vocês lançam.</div>';
+  };
+  openSheet(`<h3>Estabelecimentos</h3>
+    <div class="small mute" style="margin-bottom:8px">Defina a categoria de cada empresa uma vez. As próximas compras nela já vêm classificadas. 📌 = definido por vocês; "aprendido" = categoria usada da última vez.</div>
+    <input placeholder="🔎 Buscar" value="${esc(mQ)}" oninput="mQ=this.value;window._drawM()" style="margin-bottom:6px">
+    <div id="mList"></div>`);
+  window._drawM = draw; draw();
+}
+function openMerchant(key){
+  const m = merchantList().find(x => x.key === key); if (!m) return;
+  const n = D().tx.filter(t => !t.fixedId && merchantKey(t.desc) === key && t.category !== m.category).length;
+  openSheet(`<h3>${esc(m.name)}</h3>
+    <div class="small mute">${m.count} compra(s) · ${brl(m.total)}${m.last ? ' · última em ' + fmtDate(m.last) : ''}</div>
+    <label>Nome para mostrar</label><input id="m_name" value="${esc(m.name)}">
+    <label>Categoria desta empresa</label>${chips('mcat', D().categories.map(c => [c.id, esc(c.icon) + ' ' + esc(c.name)]), m.category)}
+    <label style="display:flex;gap:8px;align-items:center;font-size:14px;color:var(--ink);font-weight:500"><input type="checkbox" id="m_all" checked style="width:auto"> Aplicar também aos lançamentos já feitos</label>
+    <div class="small mute" id="m_allInfo">${n ? `${n} lançamento(s) estão em outra categoria hoje.` : ''}</div>
+    <div class="actions">${m.defined ? `<button class="danger" onclick="dispatch('delMerchant',{key:'${esc(key)}'});openMerchants()">Esquecer</button>` : ''}<button class="ghost" onclick="openMerchants()">Voltar</button><button onclick="saveMerchant('${esc(key)}')">Salvar</button></div>`);
+}
+function saveMerchant(key){
+  dispatch('merchant', {key, name: $('#m_name').value.trim() || key, category: val('mcat'), applyAll: $('#m_all').checked});
+  toast('Estabelecimento classificado'); openMerchants();
+}
+
 /* ================= limites por categoria ================= */
 function catSpend(ym){ const m = {}; allParts().filter(p => p.ym === ym).forEach(p => m[p.tx.category] = (m[p.tx.category] || 0) + p.amount); return m; }
 function budgetRows(ym){
@@ -694,9 +756,12 @@ const CAT_RULES = [
 ];
 function guessCat(desc){
   if (!desc) return 'outros';
-  const q = desc.trim().toLowerCase();
-  const last = D().tx.filter(x => (x.desc || '').toLowerCase() === q).sort((x, y) => y.date.localeCompare(x.date))[0];
-  if (last) return last.category;
+  const key = merchantKey(desc), ms = D().merchants || {}, ok = id => D().categories.some(c => c.id === id);
+  if (ms[key] && ok(ms[key].category)) return ms[key].category;                       // 1. definido por vocês
+  const last = D().tx.filter(x => !x.fixedId && merchantKey(x.desc) === key).sort((x, y) => y.date.localeCompare(x.date))[0];
+  if (last && ok(last.category) && last.category !== 'outros') return last.category;    // 2. usado da última vez
+  const part = key.length >= 4 && Object.entries(ms).find(([k, m]) => k.length >= 4 && (key.startsWith(k) || k.startsWith(key)) && ok(m.category));
+  if (part) return part[1].category;                                                    // 3. nome parecido (ex: "ifood ...")
   const r = CAT_RULES.find(([id, re]) => re.test(desc) && D().categories.some(c => c.id === id));
   return r ? r[0] : 'outros';
 }
