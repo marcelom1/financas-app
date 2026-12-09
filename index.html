@@ -274,7 +274,7 @@ function vHome(){
   const saved = d.savings.filter(x => ymOf(x.date) === curYm).reduce((s, x) => s + x.amount, 0);
   const all = allParts(), fixAt = ym => d.fixed.filter(f => f.active !== false && f.start <= ym).reduce((s, f) => s + f.amount, 0);
   const next = [1, 2, 3].map(i => { const ym = addMonths(curYm, i); return {ym, inst: all.filter(p => p.ym === ym && p.n > 1).reduce((s, p) => s + p.amount, 0), fix: fixAt(ym)}; });
-  return (authError ? `<div class="card" style="border-color:var(--bad)"><b class="bad">Não consegui salvar no GitHub</b><div class="small mute">O token pode ter vencido ou sido apagado. Seus lançamentos estão guardados neste aparelho.</div><div class="actions"><button onclick="openToken()">Atualizar token</button></div></div>` : '') + monthNav() + `
+  return vNotifCard() + (authError ? `<div class="card" style="border-color:var(--bad)"><b class="bad">Não consegui salvar no GitHub</b><div class="small mute">O token pode ter vencido ou sido apagado. Seus lançamentos estão guardados neste aparelho.</div><div class="actions"><button onclick="openToken()">Atualizar token</button></div></div>` : '') + monthNav() + `
   <div class="card"><h2>Acerto entre vocês</h2><div>${balTxt}</div>
     ${bal ? `<div class="actions"><button onclick="openSettle(${Math.abs(bal)}, '${bal > 0 ? 'b' : 'a'}')">Registrar acerto (Pix)</button></div>` : ''}
     <div class="small mute" style="margin-top:6px">Conta tudo até este mês, inclusive parcelas já faturadas.</div></div>
@@ -361,7 +361,7 @@ function vReservas(){
 function vAjustes(){
   const d = D(), ym = ymOf(today());
   const inc = d.incomes.slice().sort((x, y) => y.from.localeCompare(x.from));
-  return `<div class="card"><h2>Pessoas</h2>
+  return vAndroidCard() + `<div class="card"><h2>Pessoas</h2>
     <label>Nome da pessoa A</label><input id="na" value="${esc(d.people.a.name)}">
     <label>Nome da pessoa B</label><input id="nb" value="${esc(d.people.b.name)}">
     <label>Quem está usando este celular?</label>
@@ -453,9 +453,10 @@ function openTx(id, preset){
   const method = t.card ? 'card:' + t.card : t.method;
   window._txExtra = !id && preset?.fixedId ? {fixedId: preset.fixedId, fixedYm: preset.fixedYm} : {};
   const src = preset?._src;
+  window._notifId = !id && preset?._notifId || null;
   openSheet(`<h3>${id ? 'Editar lançamento' : 'Novo gasto'}</h3>
     ${!id && !src ? `<div class="seg" style="margin-bottom:10px"><button type="button" class="chip" onclick="pasteNotif()">📋 Colar notificação</button><button type="button" class="chip" onclick="pickPrint()">📷 Ler print</button></div>` : ''}
-    ${src ? `<div class="note" style="margin:0 0 10px">✨ Preenchido a partir ${src === 'print' ? 'do print' : src === 'link' ? 'da automação' : 'da notificação'}. Confira e toque em Salvar.</div>` : ''}
+    ${src ? `<div class="note" style="margin:0 0 10px">✨ Preenchido a partir ${src === 'print' ? 'do print' : src === 'link' ? 'da automação' : src === 'notif' ? 'da notificação do banco' : 'da notificação'}. Confira e toque em Salvar.</div>` : ''}
     ${preset?._warn ? `<div class="note" style="margin:0 0 10px;color:var(--bad)">${preset._warn}</div>` : ''}
     <input class="money" id="f_amount" inputmode="decimal" placeholder="R$ 0,00" value="${centsToInput(t.amount)}">
     <label>Descrição</label><input id="f_desc" list="descs" value="${esc(t.desc || '')}" placeholder="ex: Mercado do mês" autocomplete="off">
@@ -487,6 +488,7 @@ function saveTx(id){
   const m = val('method'), isCard = m.startsWith('card:'), old = id ? D().tx.find(x => x.id === id) : window._txExtra || {};
   dispatch('tx', {...old, id: id || uid(), amount, desc: $('#f_desc').value.trim(), category: val('cat'), payer: val('payer'), split: val('split'),
     date: $('#f_date').value || today(), method: isCard ? 'Cartão' : m, card: isCard ? m.slice(5) : null, installments: isCard ? Number($('#f_inst').value) : 1});
+  if (!id && window._notifId && isAndroidApp){ Android.removePending(window._notifId); window._notifId = null; }
   closeSheet(); toast(old.fixedId && !id ? 'Conta marcada como paga' : 'Lançamento salvo');
 }
 
@@ -656,7 +658,7 @@ function fillFromText(text, fromPrint){
 }
 async function pasteNotif(){
   let txt = '';
-  try{ txt = await navigator.clipboard.readText(); }catch(e){}
+  try{ txt = isAndroidApp ? Android.getClipboard() : await navigator.clipboard.readText(); }catch(e){}
   if (!/\d,\d{2}/.test(txt)) txt = prompt('Cole aqui o texto da notificação ou do SMS da compra:', '') || '';
   if (txt) fillFromText(txt);
 }
@@ -678,6 +680,7 @@ async function handleIncoming(){
   if (![...q.keys()].length) return;
   history.replaceState(null, '', location.pathname);
   if (!cfg) return toast('Conecte o app primeiro');
+  if (q.get('notif')) return launchNotif(q.get('notif'));
   if (q.get('shared') === 'img'){
     const c = await caches.open('share'), r = await c.match('shared-image');
     if (r){ const blob = await r.blob(); await c.delete('shared-image'); return readPrint(blob); }
@@ -698,6 +701,46 @@ async function handleIncoming(){
   }
   p._src = 'link'; openTx(null, p);
 }
+
+
+/* ================= integração com o app Android ================= */
+const isAndroidApp = !!window.Android;
+function notifPending(){ try{ return isAndroidApp ? JSON.parse(Android.getPending()) : []; }catch(e){ return []; } }
+function launchNotif(id){
+  const it = notifPending().find(x => x.id === id); if (!it) return toast('Essa compra já foi lançada ou ignorada');
+  const p = parseNotif(it.text);
+  if (!p.date) p.date = new Date(it.time).toLocaleDateString('sv-SE');
+  p._src = 'notif'; p._notifId = id; openTx(null, p);
+}
+function ignoreNotif(id){ Android.removePending(id); render(); }
+function ignoreAllNotif(){ if (confirm('Ignorar todas as compras detectadas?')){ Android.clearPending(); render(); } }
+function vNotifCard(){
+  const list = notifPending(); if (!list.length) return '';
+  return `<div class="card" style="border-color:var(--pri)"><h2>📲 Compras detectadas (${list.length})</h2>
+    ${list.slice(0, 8).map(it => { const p = parseNotif(it.text); const when = new Date(it.time);
+      return `<div class="row"><div style="min-width:0"><div><b>${p.amount ? brl(p.amount) : '?'}</b> ${esc(p.desc || '')}</div>
+        <div class="small mute">${esc(it.app)} · ${when.toLocaleDateString('pt-BR', {day:'2-digit', month:'2-digit'})} ${when.toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'})}</div></div>
+        <span style="white-space:nowrap"><button class="sm" onclick="launchNotif('${esc(it.id)}')">Lançar</button> <button class="danger sm" onclick="ignoreNotif('${esc(it.id)}')">✕</button></span></div>`; }).join('')}
+    ${list.length > 1 ? `<div class="actions"><button class="ghost sm" onclick="ignoreAllNotif()">Ignorar todas</button></div>` : ''}</div>`;
+}
+function vAndroidCard(){
+  if (!isAndroidApp) return '';
+  const ok = Android.hasNotifAccess();
+  return `<div class="card"><h2>Leitura automática de compras</h2>
+    ${ok ? '<div class="ok">✅ Ativa. Compras dos apps de banco aparecem no Início para lançar com um toque.</div>'
+      : `<div>Permita que o app leia as notificações para detectar as compras dos bancos sozinho.</div>
+        <div class="actions"><button onclick="Android.openNotifSettings()">Permitir acesso às notificações</button></div>
+        <div class="note">Se o Android disser que a configuração é <b>restrita</b>: toque abaixo, depois nos <b>⋮ (três pontinhos)</b> no canto de cima e em <b>"Permitir configurações restritas"</b>. Depois tente de novo.
+        <div class="actions"><button class="ghost sm" onclick="Android.openAppInfo()">Abrir informações do app</button></div></div>`}
+    <div class="small mute" style="margin-top:8px">As notificações são lidas só no celular. WhatsApp, Telegram e e-mail são ignorados. Versão ${esc(Android.version())}</div></div>`;
+}
+window.onAndroidResume = () => { if (cfg){ render(); sync(); } };
+window.onAndroidBack = () => {
+  if ($('#sheet').classList.contains('open')){ closeSheet(); return true; }
+  if (cfg && tab !== 'home'){ tab = 'home'; render(); return true; }
+  return false;
+};
+window.receiveSharedImage = async dataUrl => { if (!cfg) return toast('Conecte o app primeiro'); readPrint(await (await fetch(dataUrl)).blob()); };
 
 /* ================= dados de demonstração ================= */
 function demoData(){
