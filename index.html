@@ -109,7 +109,8 @@ input.money{font-size:28px;font-weight:700;text-align:center}
 
 <script>
 /* ================= utilidades ================= */
-const APP_VERSION = '2026.12.09-18';
+const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
+const APP_VERSION = '2026.12.09-19';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -307,6 +308,7 @@ let tab = 'home', curYm = ymOf(today());
 function monthNav(){ return `<div class="month"><button class="iconbtn" onclick="curYm=addMonths(curYm,-1);render()">‹</button><b>${monthName(curYm)}</b><button class="iconbtn" onclick="curYm=addMonths(curYm,1);render()">›</button></div>`; }
 
 function render(){
+  if (BG) return;
   if (!cfg) return renderSetup();
   try{ pushReminders(); }catch(e){}
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.v === tab));
@@ -330,7 +332,7 @@ function vHome(){
   const saved = d.savings.filter(x => ymOf(x.date) === curYm).reduce((s, x) => s + x.amount, 0);
   const all = allParts(), fixAt = ym => d.fixed.filter(f => f.active !== false && f.start <= ym).reduce((s, f) => s + f.amount, 0);
   const next = [1, 2, 3].map(i => { const ym = addMonths(curYm, i); return {ym, inst: all.filter(p => p.ym === ym && p.n > 1).reduce((s, p) => s + p.amount, 0), fix: fixAt(ym)}; });
-  return (isAndroidApp ? vUpdateCard() : '') + vNotifCard() + (authError ? `<div class="card" style="border-color:var(--bad)"><b class="bad">Não consegui salvar no GitHub</b><div class="small mute">O token pode ter vencido ou sido apagado. Seus lançamentos estão guardados neste aparelho.</div><div class="actions"><button onclick="openToken()">Atualizar token</button></div></div>` : '') + monthNav() + `
+  return (isAndroidApp ? vUpdateCard() : '') + vAutoCard() + vNotifCard() + (authError ? `<div class="card" style="border-color:var(--bad)"><b class="bad">Não consegui salvar no GitHub</b><div class="small mute">O token pode ter vencido ou sido apagado. Seus lançamentos estão guardados neste aparelho.</div><div class="actions"><button onclick="openToken()">Atualizar token</button></div></div>` : '') + monthNav() + `
   <div class="card"><h2>Acerto entre vocês</h2><div>${balTxt}</div>
     ${bal ? `<div class="actions"><button onclick="openSettle(${Math.abs(bal)}, '${bal > 0 ? 'b' : 'a'}')">Registrar acerto (Pix)</button></div>` : ''}
     <div class="small mute" style="margin-top:6px">Conta tudo até este mês, inclusive parcelas já faturadas.</div></div>
@@ -920,6 +922,67 @@ function vExtrasCard(ym){
       <div class="small mute"><span class="dot ${x.person}"></span>${esc(pname(x.person))} · ${fmtDate(x.date)}</div></div><b class="ok">+${brl(x.amount)}</b></div>`).join('')}</div>`;
 }
 
+
+/* ================= lançamento automático (estabelecimentos 📌) ================= */
+const autoOn = () => localStorage.getItem('autoLaunch') !== '0';
+const autoLog = () => lsGet('autoLaunched');
+/* Lança sozinho as compras detectadas cujo estabelecimento tem categoria fixa.
+   Não lança: Pix recebido, acerto do casal, possível duplicado, estabelecimento sem categoria fixa. */
+function autoProcess(bg){
+  if (!isAndroidApp || !cfg || cfg.demo || !autoOn() || typeof Android.claimPending !== 'function') return 0;
+  let nat = []; try{ nat = JSON.parse(Android.getPending()); }catch(e){ return 0; }
+  const ms = D().merchants || {}, log = autoLog(); let n = 0;
+  for (const it of nat){
+    const p = parseNotif(it.text, it.app), date = p.date || new Date(it.time).toLocaleDateString('sv-SE');
+    if (!p.amount || p.dir === 'in' || p.partner || !p.desc) continue;
+    const key = merchantKey(p.desc), m = ms[key];
+    if (!m || !D().categories.some(c => c.id === m.category)) continue;
+    if (findDup(p.amount, date)) continue;
+    if (!Android.claimPending(it.id)) continue;          // outro processo já pegou esta compra
+    const last = D().tx.filter(t => merchantKey(t.desc) === key).sort((x, y) => y.date.localeCompare(x.date))[0];
+    const t = {id: uid(), amount: p.amount, desc: p.desc, category: m.category, payer: p.payer || cfg.me || 'a', split: last?.split || 'prop', date,
+      method: p.card ? 'Cartão' : (p.method || 'Pix'), card: p.card || null, installments: p.card ? (p.installments || 1) : 1, auto: true};
+    dispatch('tx', t); n++;
+    log.unshift({txId: t.id, desc: t.desc, amount: t.amount, cat: t.category, at: Date.now(), notif: it});
+    if (bg && typeof Android.notifyAuto === 'function') Android.notifyAuto(`✓ Lançado: ${t.desc} ${brl(t.amount)}`, `${catOf(t.category).name.replace(/&amp;/g, '&')} · toque para conferir`);
+  }
+  if (n){ lsSet('autoLaunched', log.slice(0, 40)); if (!bg) toast(n === 1 ? `✓ ${log[0].desc} lançado automaticamente` : `✓ ${n} compras lançadas automaticamente`); }
+  return n;
+}
+function undoAuto(txId){
+  const e = autoLog().find(x => x.txId === txId); if (!e) return;
+  if (D().tx.some(t => t.id === txId)) dispatch('delTx', {id: txId});
+  lsSet('autoLaunched', autoLog().filter(x => x.txId !== txId));
+  if (e.notif) lsSet('notifRestored', [e.notif, ...lsGet('notifRestored').filter(x => x.id !== e.notif.id)]);
+  render(); toast('Desfeito. A compra voltou para Compras detectadas');
+}
+function seenAuto(){ lsSet('autoLaunched', autoLog().map(x => ({...x, seen: true}))); render(); }
+function vAutoCard(){
+  const list = autoLog().filter(x => !x.seen && D().tx.some(t => t.id === x.txId));
+  if (!list.length) return '';
+  return `<div class="card" style="border-color:var(--ok)"><h2>✓ Lançadas automaticamente (${list.length})</h2>
+    ${list.slice(0, 8).map(x => { const w = new Date(x.at);
+      return `<div class="row"><div style="min-width:0" onclick="openTx('${esc(x.txId)}')"><div><b>${brl(x.amount)}</b> ${esc(x.desc)}</div>
+        <div class="small mute">${catOf(x.cat).icon} ${esc(catOf(x.cat).name)} · ${w.toLocaleDateString('pt-BR', {day:'2-digit', month:'2-digit'})} ${w.toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'})}</div></div>
+        <button class="ghost sm" onclick="undoAuto('${esc(x.txId)}')">Desfazer</button></div>`; }).join('')}
+    <div class="actions"><button class="ghost sm" onclick="seenAuto()">Ok, conferi</button></div></div>`;
+}
+async function waitSynced(){
+  for (let i = 0; i < 80; i++){ if (!syncing && !pending.length) return; if (!syncing) sync(); await new Promise(r => setTimeout(r, 500)); }
+}
+async function runBackground(){
+  let ended = false; const done = () => { if (ended) return; ended = true; try{ Android.bgDone(); }catch(e){} };
+  setTimeout(done, 80000);
+  try{
+    if (cfg && !cfg.demo){
+      await sync();                         // pega a versão mais nova (estabelecimentos, cartões...)
+      if (autoProcess(true)) await waitSynced();
+    }
+  }catch(e){ console.error(e); }
+  done();
+}
+window.onNewNotif = () => { if (cfg && !locked){ autoProcess(); render(); } else if (cfg) render(); };
+
 /* ================= duplicados ================= */
 /* Mesmo valor (total da compra), data até 3 dias de diferença. */
 function findDup(amount, date, exceptId){
@@ -966,6 +1029,7 @@ function openMerchant(key){
   openSheet(`<h3>${esc(m.name)}</h3>
     <div class="small mute">${m.count} compra(s) · ${brl(m.total)}${m.last ? ' · última em ' + fmtDate(m.last) : ''}</div>
     <label>Nome para mostrar</label><input id="m_name" value="${esc(m.name)}">
+    ${isAndroidApp && autoOn() ? '<div class="small ok" style="margin-top:6px">📌 Depois de salvar, as próximas compras aqui serão lançadas automaticamente.</div>' : ''}
     <label>Categoria desta empresa</label>${catChips('mcat', m.category)}
     <label style="display:flex;gap:8px;align-items:center;font-size:14px;color:var(--ink);font-weight:500"><input type="checkbox" id="m_all" checked style="width:auto"> Aplicar também aos lançamentos já feitos</label>
     <div class="small mute" id="m_allInfo">${n ? `${n} lançamento(s) estão em outra categoria hoje.` : ''}</div>
@@ -1326,6 +1390,7 @@ function vAndroidCard(){
       : step(false, 'Bateria: em Configurações → Apps → Finanças → Bateria, escolha <b>Sem restrições</b>', `<button class="sm ghost" onclick="Android.openAppInfo()">Abrir</button>`)}
     ${ok ? '' : `<div class="small mute" style="margin-top:6px">Se "Ler notificações" disser que é <b>configuração restrita</b>: <a href="#" onclick="Android.openAppInfo();return false" style="color:var(--pri)">abra as informações do app</a>, toque em ⋮ e em "Permitir configurações restritas".</div>`}
     ${ignoredList().length ? `<div class="actions"><button class="ghost sm" onclick="openIgnored()">Compras ignoradas (${ignoredList().length})</button></div>` : ''}
+    ${typeof Android.claimPending === 'function' ? `<label style="display:flex;gap:8px;align-items:flex-start;font-size:14px;color:var(--ink);font-weight:500;margin-top:14px"><input type="checkbox" style="width:auto;margin-top:3px" ${autoOn() ? 'checked' : ''} onchange="localStorage.setItem('autoLaunch', this.checked ? '1' : '0');render()"> <span>Lançar sozinho as compras de estabelecimentos com categoria 📌 fixa, mesmo com o app fechado<br><span class="small mute">Pix recebido, acerto do casal, possível duplicado e empresas sem categoria fixa continuam esperando você.</span></span></label>` : ''}
     <label>Lembrete de contas a vencer (1 dia antes e no dia, às 9h)</label>
     ${typeof Android.setReminders === 'function' ? `<div class="seg">${[['mine','Só as minhas'],['all','Do casal'],['off','Desligado']].map(([v, l]) => `<button class="chip ${remMode() === v ? 'on' : ''}" onclick="setRemind('${v}')">${l}</button>`).join('')}</div>
       ${remMode() !== 'off' ? (() => { const u = upcomingDues().slice(0, 3); return u.length ? `<div class="small mute" style="margin-top:6px">Próximos: ${u.map(x => `${esc(x.label)} (${fmtDate(x.date)})`).join(', ')}</div>` : ''; })() : ''}`
@@ -1369,7 +1434,7 @@ function doAppUpdate(){
 }
 window.onUpdateProgress = p => setUpdMsg(p < 100 ? `Baixando… ${p}%` : 'Baixado! Na tela do Android, toque em "Atualizar" (ou "Instalar").');
 window.onUpdateError = m => { setUpdMsg('Não consegui baixar (' + m + '). Tente de novo com internet.'); };
-window.onAndroidResume = () => { if (cfg){ onBack(); render(); sync(); checkAppUpdate(); } };
+window.onAndroidResume = () => { if (cfg){ onBack(); render(); sync().then(() => autoProcess()); checkAppUpdate(); } };
 window.onAndroidBack = () => {
   if ($('#sheet').classList.contains('open')){ closeSheet(); return true; }
   if (cfg && tab !== 'home'){ tab = 'home'; render(); return true; }
@@ -1402,11 +1467,14 @@ function demoData(){
 setTheme(localStorage.getItem('theme') || 'dark');
 document.querySelectorAll('nav button').forEach(b => b.onclick = () => { tab = b.dataset.v; render(); scrollTo(0, 0); });
 recompute();
+if (BG){ $('#lock').classList.remove('on'); recompute(); runBackground(); }
+else {
 if (cfg && lockCfg().mode !== 'off') lockNow();
-if (cfg){ start(); setTimeout(handleIncoming, 50); cfg.demo ? setSync('modo demo') : (setSync(pending.length ? `⚠ ${pending.length} pendente(s)` : '…'), sync()); } else render();
+if (cfg){ start(); setTimeout(handleIncoming, 50); setTimeout(() => autoProcess(), 2500); cfg.demo ? setSync('modo demo') : (setSync(pending.length ? `⚠ ${pending.length} pendente(s)` : '…'), sync()); } else render();
 document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && sync());
 addEventListener('online', () => sync());
-if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js', {updateViaCache: 'none'}).then(r => r.update()).catch(() => {});
+}
+if (!BG && 'serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js', {updateViaCache: 'none'}).then(r => r.update()).catch(() => {});
 </script>
 </body>
 </html>
