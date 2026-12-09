@@ -109,7 +109,7 @@ input.money{font-size:28px;font-weight:700;text-align:center}
 
 <script>
 /* ================= utilidades ================= */
-const APP_VERSION = '2026.12.09-16';
+const APP_VERSION = '2026.12.09-17';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -507,6 +507,27 @@ function closeSheet(){ $('#sheet').classList.remove('open'); }
 function chips(name, opts, val){ return `<div class="chips" data-name="${name}">${opts.map(([v, l]) => `<button type="button" class="chip ${v === val ? 'on' : ''}" data-v="${v}" onclick="pick(this)">${l}</button>`).join('')}</div>`; }
 function seg(name, opts, val){ return chips(name, opts, val).replace('class="chips"', 'class="seg"'); }
 function pick(el){ el.parentNode.querySelectorAll('.chip').forEach(c => c.classList.remove('on')); el.classList.add('on'); el.parentNode.dispatchEvent(new Event('change')); }
+
+/* categorias com opção de criar uma nova na hora */
+function catChips(name, cur){
+  const base = chips(name, D().categories.map(c => [c.id, esc(c.icon) + ' ' + esc(c.name)]), cur);
+  return `<div id="cc_${name}">${base.slice(0, -6)}<button type="button" class="chip" style="border-style:dashed" onclick="newCatInline('${name}')">➕ Nova</button></div></div>
+    <div id="nc_${name}" style="display:none;gap:6px;margin-top:8px;align-items:center">
+      <input id="nci_${name}" value="🏷️" style="width:58px;text-align:center;font-size:20px;padding:9px 4px">
+      <input id="ncn_${name}" placeholder="Nome da nova categoria" style="flex:1" onkeydown="if(event.key==='Enter')createCatInline('${name}')">
+      <button type="button" class="sm" onclick="createCatInline('${name}')">Criar</button></div>`;
+}
+function newCatInline(name){ const f = $('#nc_' + name); f.style.display = 'flex'; $('#ncn_' + name).focus(); }
+function createCatInline(name){
+  const nm = $('#ncn_' + name).value.trim(); if (!nm) return toast('Digite o nome da categoria');
+  const same = D().categories.find(c => c.name.toLowerCase() === nm.toLowerCase());
+  const id = same ? same.id : uid();
+  if (!same) dispatch('cat', {id, name: nm, icon: $('#nci_' + name).value.trim() || '🏷️'});
+  $('#cc_' + name).outerHTML = catChips(name, id).split('<div id="nc_')[0];
+  $('#nc_' + name).style.display = 'none'; $('#ncn_' + name).value = '';
+  toast(same ? 'Essa categoria já existia, selecionei ela' : `Categoria "${nm}" criada`);
+}
+
 function setChip(name, v){ const el = document.querySelector(`[data-name="${name}"] .chip[data-v="${v}"]`); if (el) pick(el); }
 const val = name => document.querySelector(`[data-name="${name}"] .chip.on`)?.dataset.v;
 const splitOpts = () => [['prop','Proporcional'],['half','Meio a meio'],['a','Só ' + esc(pname('a'))],['b','Só ' + esc(pname('b'))]];
@@ -539,7 +560,7 @@ function openTx(id, preset){
     <input class="money" id="f_amount" inputmode="decimal" placeholder="R$ 0,00" value="${centsToInput(t.amount)}">
     <label>Descrição</label><input id="f_desc" list="descs" value="${esc(t.desc || '')}" placeholder="ex: Mercado do mês" autocomplete="off">
     <datalist id="descs">${[...new Set(D().tx.slice().sort((x, y) => y.date.localeCompare(x.date)).map(x => x.desc).filter(Boolean))].slice(0, 60).map(x => `<option value="${esc(x)}">`).join('')}</datalist>
-    <label>Categoria</label>${chips('cat', D().categories.map(c => [c.id, esc(c.icon) + ' ' + esc(c.name)]), t.category)}
+    <label>Categoria</label>${catChips('cat', t.category)}
     <label>Quem pagou?</label>${seg('payer', whoOpts(), t.payer)}
     <label>Como pagou?</label><div id="methodBox"></div>
     <div id="instBox"><label>Parcelas</label><select id="f_inst">${Array.from({length: 24}, (_, i) => `<option ${i + 1 === (t.installments || 1) ? 'selected' : ''}>${i + 1}</option>`).join('')}</select></div>
@@ -595,7 +616,7 @@ function openFixed(id){
     <input class="money" id="x_amount" inputmode="decimal" placeholder="R$ 0,00" value="${centsToInput(f.amount)}">
     <div class="small mute" style="text-align:center">Valor esperado (pode ajustar na hora de pagar)</div>
     <label>Descrição</label><input id="x_desc" value="${esc(f.desc || '')}" placeholder="ex: Aluguel">
-    <label>Categoria</label>${chips('xcat', D().categories.map(c => [c.id, esc(c.icon) + ' ' + esc(c.name)]), f.category)}
+    <label>Categoria</label>${catChips('xcat', f.category)}
     <label>Quem costuma pagar?</label>${seg('xpayer', whoOpts(), f.payer)}
     <label>De quem é esse gasto?</label>${chips('xsplit', splitOpts(), f.split)}
     <div class="grid2"><div><label>Dia do vencimento</label><input id="x_due" type="number" min="1" max="31" value="${f.dueDay}"></div>
@@ -940,7 +961,7 @@ function openMerchant(key){
   openSheet(`<h3>${esc(m.name)}</h3>
     <div class="small mute">${m.count} compra(s) · ${brl(m.total)}${m.last ? ' · última em ' + fmtDate(m.last) : ''}</div>
     <label>Nome para mostrar</label><input id="m_name" value="${esc(m.name)}">
-    <label>Categoria desta empresa</label>${chips('mcat', D().categories.map(c => [c.id, esc(c.icon) + ' ' + esc(c.name)]), m.category)}
+    <label>Categoria desta empresa</label>${catChips('mcat', m.category)}
     <label style="display:flex;gap:8px;align-items:center;font-size:14px;color:var(--ink);font-weight:500"><input type="checkbox" id="m_all" checked style="width:auto"> Aplicar também aos lançamentos já feitos</label>
     <div class="small mute" id="m_allInfo">${n ? `${n} lançamento(s) estão em outra categoria hoje.` : ''}</div>
     <div class="actions">${m.defined ? `<button class="danger" onclick="dispatch('delMerchant',{key:'${esc(key)}'});openMerchants()">Esquecer</button>` : ''}<button class="ghost" onclick="openMerchants()">Voltar</button><button onclick="saveMerchant('${esc(key)}')">Salvar</button></div>`);
