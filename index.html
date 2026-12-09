@@ -121,7 +121,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.09-24';
+const APP_VERSION = '2026.12.09-25';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -316,6 +316,7 @@ function parts(tx){
     if (Number(tx.date.slice(8)) >= Number(card.closingDay)) start = addMonths(start, 1);   // passou do fechamento: próxima fatura
     if (Number(card.dueDay) <= Number(card.closingDay)) start = addMonths(start, 1);        // vence no mês seguinte ao fechamento
   }
+  if (tx.startYm) start = tx.startYm;   // importado da fatura: mês exato da 1ª parcela
   const n = Math.max(1, tx.installments || 1), each = Math.floor(tx.amount / n), rest = tx.amount - each * n;
   return Array.from({length: n}, (_, i) => {
     const amount = each + (i === 0 ? rest : 0), ym = addMonths(start, i);
@@ -421,7 +422,7 @@ function vExtrato(){
   const tabs = `<div class="seg" style="margin-bottom:12px"><button class="chip ${extrMode === 'tx' ? 'on' : ''}" onclick="extrMode='tx';render()">📋 Lançamentos</button><button class="chip ${extrMode === 'inbox' ? 'on' : ''}" onclick="extrMode='inbox';render()">📥 Detectadas${nPend ? ` (${nPend})` : ''}</button></div>`;
   if (extrMode === 'inbox') return tabs + vInbox();
   const st = D().settlements.filter(s => ymOf(s.date) === curYm);
-  return tabs + monthNav() + `<div class="card"><h2>Lançamentos</h2>
+  return tabs + monthNav() + `<div class="card"><div class="row" style="padding:0 0 8px"><h2 style="margin:0">Lançamentos</h2><button class="ghost sm" onclick="pickImport()">📄 Importar fatura</button></div>
     <input id="fq" placeholder="🔎 Buscar descrição ou categoria" value="${esc(fQ)}" oninput="fQ=this.value;$('#txList').innerHTML=txList()" style="margin-bottom:8px">
     <div class="seg" style="margin-bottom:8px">${[['', 'Todos'], ['a', esc(pname('a'))], ['b', esc(pname('b'))]].map(([v, l]) => `<button class="chip ${fP === v ? 'on' : ''}" onclick="setFP('${v}')">${l}</button>`).join('')}</div>
     <select onchange="fC=this.value;render()" style="margin-bottom:8px"><option value="">Todas as categorias</option>${D().categories.map(c => `<option value="${esc(c.id)}" ${fC === c.id ? 'selected' : ''}>${esc(c.icon)} ${esc(c.name)}</option>`).join('')}</select>
@@ -482,7 +483,7 @@ function vAjustes(){
   <div class="card"><h2>Despesas fixas</h2>
     ${d.fixed.map(f => `<div class="tx" onclick="openFixed('${f.id}')"><div class="em">${catOf(f.category).icon}</div><div class="mid"><div>${esc(f.desc)}${f.active === false ? ' <span class="small mute">(pausada)</span>' : ''}</div><div class="small mute">dia ${f.dueDay} · ${{prop:'proporcional', half:'meio a meio', a:'só ' + pname('a'), b:'só ' + pname('b')}[f.split]}</div></div><b>${brl(f.amount)}</b></div>`).join('') || '<div class="empty">Aluguel, internet, streaming…</div>'}
     <div class="actions"><button onclick="openFixed()">+ Despesa fixa</button></div></div>
-  <div class="card"><h2>Cartões</h2>
+  <div class="card"><div class="row" style="padding:0 0 8px"><h2 style="margin:0">Cartões</h2><button class="ghost sm" onclick="pickImport()">📄 Importar fatura</button></div>
     ${d.cards.map(c => `<div class="row" onclick="openCard('${c.id}')"><span><span class="dot ${c.owner}"></span>${esc(c.name)}</span><span class="small mute">fecha ${c.closingDay} · vence ${c.dueDay} ›</span></div>`).join('') || '<div class="empty">Nenhum cartão.</div>'}
     <div class="actions"><button onclick="openCard()">+ Cartão</button></div></div>
   <div class="card"><h2>Estabelecimentos</h2>
@@ -599,6 +600,7 @@ function openTx(id, preset){
   window._notifId = !id && preset?._notifId || null; window._dupOk = false;
   openSheet(`<h3>${id ? 'Editar lançamento' : 'Novo lançamento'}</h3>
     ${id ? '' : kindSeg('tx')}
+    ${id || src ? '' : `<div style="text-align:right;margin:-4px 0 8px"><a href="#" onclick="closeSheet();pickImport();return false" style="color:var(--pri);font-size:13px">📄 Importar fatura (CSV)</a></div>`}
     ${!id && !src ? `<div class="seg" style="margin-bottom:10px"><button type="button" class="chip" onclick="pasteNotif()">📋 Colar notificação</button><button type="button" class="chip" onclick="pickPrint()">📷 Ler print</button></div>` : ''}
     ${src ? `<div class="note" style="margin:0 0 10px">✨ Preenchido a partir ${src === 'print' ? 'do print' : src === 'link' ? 'da automação' : src === 'notif' ? 'da notificação do banco' : 'da notificação'}. Confira e toque em Salvar.</div>` : ''}
     ${preset?._warn ? `<div class="note" style="margin:0 0 10px;color:var(--bad)">${preset._warn}</div>` : ''}
@@ -1027,6 +1029,148 @@ async function runBackground(){
   done();
 }
 window.onNewNotif = () => { if (cfg && !locked){ autoProcess(); render(); } else if (cfg) render(); };
+
+/* ================= importar fatura (CSV) ================= */
+/* Lê CSV de fatura de cartão (C6 e formatos parecidos), procura o que já foi lançado e importa só o que falta. */
+function csvParse(text){
+  text = text.replace(/^﻿/, '');
+  const first = text.split(/\r?\n/)[0] || '';
+  const sep = (first.match(/;/g) || []).length >= (first.match(/,/g) || []).length ? ';' : ',';
+  const rows = []; let row = [], cur = '', q = false;
+  for (let i = 0; i < text.length; i++){
+    const ch = text[i];
+    if (q){ if (ch === '"'){ if (text[i + 1] === '"'){ cur += '"'; i++; } else q = false; } else cur += ch; continue; }
+    if (ch === '"') q = true;
+    else if (ch === sep){ row.push(cur); cur = ''; }
+    else if (ch === '\n' || ch === '\r'){ if (ch === '\r' && text[i + 1] === '\n') i++; row.push(cur); rows.push(row); row = []; cur = ''; }
+    else cur += ch;
+  }
+  if (cur || row.length){ row.push(cur); rows.push(row); }
+  return rows.filter(r => r.some(c => c.trim()));
+}
+function csvMoney(s){                                   // "139.00", "-2983.96", "1.234,56", "R$ 45,90"
+  s = String(s || '').replace(/[^\d,.\-]/g, '');
+  if (s.includes(',') && s.lastIndexOf(',') > s.lastIndexOf('.')) s = s.replace(/\./g, '').replace(',', '.');
+  else s = s.replace(/,/g, '');
+  const v = Math.round(parseFloat(s) * 100); return isNaN(v) ? null : v;
+}
+function csvDate(s){
+  s = String(s || '').trim(); let m;
+  if ((m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})/))) return `${m[3].length === 2 ? '20' + m[3] : m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  if ((m = s.match(/^(\d{4})-(\d{2})-(\d{2})/))) return `${m[1]}-${m[2]}-${m[3]}`;
+  return null;
+}
+const BANK_CATS = [[/supermerc|mercearia|padaria|conveni|hortifr|a[cç]ougue/i, 'mercado'], [/restaurante|lanchonete|\bbar\b|fast.?food|delivery/i, 'comida'],
+  [/m[eé]dic|odonto|farm|drogar|hospital|sa[uú]de|laborat/i, 'saude'], [/tv por assinatura|streaming|r[aá]dio/i, 'assinaturas'], [/telecom|telefon/i, 'contas'],
+  [/combust|posto|estacion|ped[aá]gio|transporte|t[aá]xi|uber/i, 'transporte'], [/vestu[aá]rio|roupa|departamento|varejo|eletr[oô]nic|artesanato|cal[cç]ado/i, 'compras'],
+  [/entretenimento|lazer|cinema|turismo|hotel|viagem/i, 'lazer'], [/seguro/i, 'seguros'], [/educa|escola|curso|livr/i, 'educacao'], [/pet|veterin/i, 'pets'], [/academia|esporte/i, 'academia']];
+function importCat(desc, bankCat){
+  const g = guessCat(desc); if (g && g !== 'outros') return g;
+  const hit = BANK_CATS.find(([re, id]) => re.test(bankCat || '') && D().categories.some(c => c.id === id));
+  return hit ? hit[1] : 'outros';
+}
+function readImport(name, text){
+  const rows = csvParse(text); if (rows.length < 2) return toast('Não encontrei linhas nesse arquivo');
+  const H = rows[0].map(h => h.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim());
+  const col = (...res) => H.findIndex(h => res.some(re => re.test(h)));
+  const cDate = col(/data/, /^date$/), cDesc = col(/descri/, /estabelecimento/, /^title$/, /lancamento/, /historico/);
+  let cVal = col(/valor.*r\$/, /valor \(em r/); if (cVal < 0) cVal = col(/^valor/, /^amount$/, /valor/);
+  const cPar = col(/parcela/), cFin = col(/final/), cCat = col(/categoria/, /^category$/);
+  if (cDate < 0 || cDesc < 0 || cVal < 0) return toast('Formato não reconhecido: preciso das colunas Data, Descrição e Valor');
+  const items = rows.slice(1).map((r, i) => {
+    const date = csvDate(r[cDate]), amt = csvMoney(r[cVal]), descRaw = (r[cDesc] || '').trim();
+    const pm = cPar >= 0 ? String(r[cPar] || '').match(/(\d+)\s*\/\s*(\d+)/) : null;
+    return {i, date, amt, descRaw, k: pm ? +pm[1] : 1, n: pm ? +pm[2] : 1, fin: cFin >= 0 ? String(r[cFin] || '').replace(/\D/g, '').slice(-4) : '', bankCat: cCat >= 0 ? r[cCat] : ''};
+  }).filter(x => x.date && x.amt != null && x.descRaw);
+  if (!items.length) return toast('Não encontrei compras nesse arquivo');
+  // mês da fatura: pelo nome do arquivo (Fatura_2026-12-10) ou pelo mês seguinte à compra à vista mais recente
+  const fm = String(name || '').match(/(\d{4})-(\d{2})-(\d{2})/);
+  const lastSingle = items.filter(x => x.n === 1 && x.amt > 0).map(x => x.date).sort().pop() || today();
+  window._imp = {name, items, ym: fm ? `${fm[1]}-${fm[2]}` : addMonths(ymOf(lastSingle), Number(lastSingle.slice(8)) <= 7 ? 0 : 1), due: fm ? +fm[3] : 10,
+    cardMap: {}, split: 'auto', sel: {}, cats: {}};
+  const fins = [...new Set(items.map(x => x.fin).filter(Boolean))];
+  fins.forEach(f => { const c = D().cards.find(c => c.last4 === f); window._imp.cardMap[f] = c ? c.id : 'new'; });
+  impClassify(); openImportSheet();
+}
+function impSig(x){ return `${x.fin}|${x.date}|${merchantKey(x.descRaw)}|${x.n}|${x.amt}`; }
+function impClassify(){
+  const I = window._imp;
+  I.items.forEach(x => {
+    x.desc = (() => { const m = (D().merchants || {})[merchantKey(x.descRaw)]; return m ? m.name : titleCase(x.descRaw.replace(/\s+/g, ' ').replace(/[\s*#-]+\d{3,}$/, '').trim()); })();
+    x.sig = impSig(x); x.status = 'new'; x.why = '';
+    if (x.amt <= 0){ x.status = 'skip'; x.why = x.amt < 0 ? 'pagamento ou crédito' : 'valor zero'; return; }
+    const imported = D().tx.find(t => t.imp === x.sig);
+    if (imported){ x.status = 'dup'; x.why = 'já importado antes'; return; }
+    if (x.n > 1){
+      const same = D().tx.find(t => (t.installments || 1) === x.n && Math.abs(t.amount / x.n - x.amt) <= x.n && (t.date === x.date || merchantKey(t.desc) === merchantKey(x.descRaw) || merchantKey(t.desc) === merchantKey(x.desc)));
+      if (same){ x.status = 'dup'; x.why = 'parecido com ' + dupText(same); return; }
+    } else {
+      const same = findDup(x.amt, x.date);
+      if (same){ x.status = 'dup'; x.why = 'parecido com ' + dupText(same); return; }
+    }
+  });
+  I.items.forEach(x => { if (I.sel[x.i] === undefined) I.sel[x.i] = x.status === 'new'; if (!I.cats[x.i]) I.cats[x.i] = importCat(x.descRaw, x.bankCat); });
+}
+function openImportSheet(){
+  const I = window._imp, items = I.items, fins = Object.keys(I.cardMap);
+  const groups = [['new', '🆕 Novos'], ['dup', '🔁 Parecem já lançados'], ['skip', '⏭️ Ignorados']];
+  const catOpts = cur => D().categories.map(c => `<option value="${esc(c.id)}" ${c.id === cur ? 'selected' : ''}>${esc(c.icon)} ${esc(c.name)}</option>`).join('');
+  const row = x => `<div class="row" style="align-items:flex-start;gap:10px">
+      ${x.status === 'skip' ? '<span style="width:22px"></span>' : `<input type="checkbox" style="width:22px;height:22px;margin-top:2px" ${I.sel[x.i] ? 'checked' : ''} onchange="window._imp.sel[${x.i}]=this.checked;impTotal()">`}
+      <div style="flex:1;min-width:0"><div>${esc(x.desc)}${x.n > 1 ? ` <span class="small mute">${x.k}/${x.n}</span>` : ''}</div>
+        <div class="small mute">${fmtDate(x.date)}${x.fin ? ' · •' + esc(x.fin) : ''}${x.why ? ' · ' + x.why : ''}</div>
+        ${x.status !== 'skip' ? `<select style="padding:5px 8px;font-size:13px;margin-top:4px" onchange="window._imp.cats[${x.i}]=this.value">${catOpts(I.cats[x.i])}</select>` : ''}</div>
+      <b class="${x.amt < 0 ? 'ok' : ''}" style="white-space:nowrap">${brl(x.amt)}</b></div>`;
+  openSheet(`<h3>📄 Importar fatura</h3>
+    <div class="small mute">${esc(I.name || 'arquivo')} · ${items.length} linha(s)</div>
+    <label>Mês da fatura (mês do vencimento)</label><input id="imp_ym" type="month" value="${I.ym}" onchange="window._imp.ym=this.value">
+    ${fins.length ? `<label>Cartões</label>${fins.map(f => `<div class="row"><span>Final •${esc(f)}</span><select style="width:auto;padding:6px 8px;font-size:14px" onchange="window._imp.cardMap['${esc(f)}']=this.value">
+      ${D().cards.map(c => `<option value="${esc(c.id)}" ${I.cardMap[f] === c.id ? 'selected' : ''}>${esc(c.name)} (${esc(pname(c.owner))})</option>`).join('')}
+      <option value="new" ${I.cardMap[f] === 'new' ? 'selected' : ''}>➕ Criar "C6 •${esc(f)}" para ${esc(pname(cfg.me || 'a'))}</option><option value="" ${I.cardMap[f] === '' ? 'selected' : ''}>Sem cartão</option></select></div>`).join('')}
+      ${fins.some(f => I.cardMap[f] === 'new') ? `<div class="grid2"><div><label>Dia que fecha</label><input id="imp_close" type="number" min="1" max="31" value="${Math.max(1, I.due - 7)}"></div><div><label>Dia que vence</label><input id="imp_due" type="number" min="1" max="31" value="${I.due}"></div></div>` : ''}` : ''}
+    <label>De quem são esses gastos?</label>${chips('impsplit', [['auto', 'Como no app'], ...splitOpts()], I.split)}
+    <div class="small mute" style="margin-top:4px">"Como no app": repete a divisão da última compra no estabelecimento; senão o padrão do celular.</div>
+    ${groups.map(([st, title]) => { const g = items.filter(x => x.status === st); return g.length ? `<label style="font-size:13px">${title} (${g.length})</label>${g.map(row).join('')}` : ''; }).join('')}
+    <div class="note" style="margin-top:10px">Parceladas: a parcela da fatura (ex: 5/12) vira a compra completa em 12x, com cada parcela no mês certo. Nas próximas faturas, essas parcelas são reconhecidas como já importadas.</div>
+    <div class="actions"><button class="ghost" onclick="closeSheet()">Cancelar</button><button id="impGo" onclick="doImport()">Importar</button></div>`);
+  impTotal();
+}
+function impTotal(){
+  const I = window._imp, s = I.items.filter(x => x.status !== 'skip' && I.sel[x.i]);
+  const b = $('#impGo'); if (b) b.textContent = s.length ? `Importar ${s.length} (${brl(s.reduce((a, x) => a + x.amt, 0))})` : 'Nada marcado';
+}
+function doImport(){
+  const I = window._imp, list = I.items.filter(x => x.status !== 'skip' && I.sel[x.i]);
+  if (!list.length) return toast('Marque pelo menos um');
+  I.ym = $('#imp_ym').value || I.ym; const splitMode = val('impsplit') || 'auto';
+  // cria os cartões que faltam
+  const cardId = {};
+  for (const [f, v] of Object.entries(I.cardMap)){
+    if (v === 'new'){
+      const id = uid();
+      dispatch('card', {id, name: 'C6 •' + f, owner: cfg.me || 'a', last4: f, closingDay: Number($('#imp_close')?.value) || Math.max(1, I.due - 7), dueDay: Number($('#imp_due')?.value) || I.due});
+      cardId[f] = id;
+    } else cardId[f] = v || null;
+  }
+  for (const x of list){
+    const card = x.fin ? cardId[x.fin] || null : null, owner = card ? (D().cards.find(c => c.id === card) || {}).owner : null;
+    dispatch('tx', {id: uid(), amount: x.amt * x.n, desc: x.desc, category: I.cats[x.i], payer: owner || cfg.me || 'a',
+      split: splitMode === 'auto' ? defaultSplit(x.desc) : splitMode, date: x.date, method: card ? 'Cartão' : 'Cartão', card,
+      installments: x.n, startYm: addMonths(I.ym, -(x.k - 1)), imp: x.sig});
+  }
+  closeSheet(); curYm = I.ym; tab = 'extrato'; extrMode = 'tx'; render(); scrollTo(0, 0);
+  toast(`✓ ${list.length} lançamento(s) importado(s)`);
+}
+function pickImport(){
+  const i = document.createElement('input'); i.type = 'file'; i.accept = '.csv,text/csv,text/comma-separated-values,text/plain,application/vnd.ms-excel';
+  i.onchange = async () => { const f = i.files[0]; if (!f) return; readImport(f.name, decodeBytes(new Uint8Array(await f.arrayBuffer()))); };
+  i.click();
+}
+function decodeBytes(u8){ let t = new TextDecoder('utf-8').decode(u8); if (t.includes('�')) t = new TextDecoder('windows-1252').decode(u8); return t; }
+window.receiveSharedFile = (name, b64) => {
+  if (!cfg) return toast('Conecte o app primeiro');
+  const bin = atob(b64), u8 = Uint8Array.from(bin, c => c.charCodeAt(0)); readImport(name, decodeBytes(u8));
+};
 
 /* ================= duplicados ================= */
 /* Mesmo valor (total da compra), data até 3 dias de diferença. */
