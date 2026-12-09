@@ -100,7 +100,7 @@ input.money{font-size:28px;font-weight:700;text-align:center}
 
 <script>
 /* ================= utilidades ================= */
-const APP_VERSION = '2026.12.09-12';
+const APP_VERSION = '2026.12.09-13';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -512,6 +512,7 @@ function openTx(id, preset){
     ${!id && !src ? `<div class="seg" style="margin-bottom:10px"><button type="button" class="chip" onclick="pasteNotif()">📋 Colar notificação</button><button type="button" class="chip" onclick="pickPrint()">📷 Ler print</button></div>` : ''}
     ${src ? `<div class="note" style="margin:0 0 10px">✨ Preenchido a partir ${src === 'print' ? 'do print' : src === 'link' ? 'da automação' : src === 'notif' ? 'da notificação do banco' : 'da notificação'}. Confira e toque em Salvar.</div>` : ''}
     ${preset?._warn ? `<div class="note" style="margin:0 0 10px;color:var(--bad)">${preset._warn}</div>` : ''}
+    ${preset?._raw ? `<details style="margin:0 0 10px"><summary class="small mute" style="cursor:pointer">Ver notificação original</summary><div class="note" style="white-space:pre-wrap;margin-top:6px">${esc(preset._raw)}</div></details>` : ''}
     <input class="money" id="f_amount" inputmode="decimal" placeholder="R$ 0,00" value="${centsToInput(t.amount)}">
     <label>Descrição</label><input id="f_desc" list="descs" value="${esc(t.desc || '')}" placeholder="ex: Mercado do mês" autocomplete="off">
     <datalist id="descs">${[...new Set(D().tx.slice().sort((x, y) => y.date.localeCompare(x.date)).map(x => x.desc).filter(Boolean))].slice(0, 60).map(x => `<option value="${esc(x)}">`).join('')}</datalist>
@@ -813,7 +814,10 @@ function guessCat(desc){
   const r = CAT_RULES.find(([id, re]) => re.test(desc) && D().categories.some(c => c.id === id));
   return r ? r[0] : 'outros';
 }
-const cleanName = s => s.replace(/\s+/g, ' ').replace(/^[\s\-–:*]+|[\s\-–:.,]+$/g, '').slice(0, 50);
+// corta o nome antes de palavras que já não fazem parte dele ("GREGORY ALVES um crédito Pix de R$ 0,01" -> "GREGORY ALVES")
+const cleanName = s => s.replace(/\s+/g, ' ')
+  .replace(/\s+(?:um|uma|o valor|no valor|valor|de\s+R\$|R\$|via|no|na|em|às|as|hoje|pelo|pela|com|foi|está|est[aá]\s|realizad[oa]|aprovad[oa]|enviad[oa]|recebid[oa])(?=\s|$)[\s\S]*$/i, '')
+  .replace(/^[\s\-–:*]+|[\s\-–:.,]+$/g, '').slice(0, 45);
 const titleCase = s => s === s.toUpperCase() ? s.toLowerCase().replace(/(^|[\s*])([^\s*])/g, (m, a, b) => a + b.toUpperCase()) : s;
 
 /* Entende textos como "Compra de R$ 45,90 APROVADA em PADARIA X para o cartão com final 1234" */
@@ -882,6 +886,7 @@ function cardFromParam(v){
 }
 function fillFromText(text, fromPrint){
   const p = parseNotif(text);
+  p._raw = text;
   if (!p.amount){ toast(fromPrint ? 'Não achei o valor no print. Tente cortar só a notificação.' : 'Não achei um valor (R$) nesse texto'); return; }
   if (p.partner) return openSettle(p.amount, p.settleFrom, {date: p.date, note: `Pix ${p.dir === 'in' ? 'recebido de' : 'enviado para'} ${esc(pname(p.dir === 'in' ? p.settleFrom : (p.settleFrom === 'a' ? 'b' : 'a')))}: isso é um acerto entre vocês, não um gasto.`});
   p._src = fromPrint ? 'print' : 'texto';
@@ -940,7 +945,7 @@ const isAndroidApp = !!window.Android;
 function notifPending(){ try{ return isAndroidApp ? JSON.parse(Android.getPending()) : []; }catch(e){ return []; } }
 function launchNotif(id, asExpense){
   const it = notifPending().find(x => x.id === id); if (!it) return toast('Essa compra já foi lançada ou ignorada');
-  const p = parseNotif(it.text, it.app);
+  const p = parseNotif(it.text, it.app); p._raw = `${it.app}: ${it.text}`;
   if (!p.date) p.date = new Date(it.time).toLocaleDateString('sv-SE');
   if (!asExpense && p.partner) return openSettle(p.amount, p.settleFrom, {date: p.date, notifId: id,
     note: `Pix ${p.dir === 'in' ? 'recebido de' : 'enviado para'} ${esc(p.party || pname(p.dir === 'in' ? p.settleFrom : (p.settleFrom === 'a' ? 'b' : 'a')))}. Parece um acerto entre vocês.`});
