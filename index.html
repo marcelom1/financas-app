@@ -100,7 +100,7 @@ input.money{font-size:28px;font-weight:700;text-align:center}
 
 <script>
 /* ================= utilidades ================= */
-const APP_VERSION = '2026.12.09-13';
+const APP_VERSION = '2026.12.09-14';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -287,6 +287,7 @@ function monthNav(){ return `<div class="month"><button class="iconbtn" onclick=
 
 function render(){
   if (!cfg) return renderSetup();
+  try{ pushReminders(); }catch(e){}
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.v === tab));
   $('#fab').style.display = tab === 'ajustes' ? 'none' : '';
   $('#app').innerHTML = ({home:vHome, extrato:vExtrato, cartoes:vCartoes, reservas:vReservas, ajustes:vAjustes})[tab]();
@@ -313,6 +314,7 @@ function vHome(){
     ${bal ? `<div class="actions"><button onclick="openSettle(${Math.abs(bal)}, '${bal > 0 ? 'b' : 'a'}')">Registrar acerto (Pix)</button></div>` : ''}
     <div class="small mute" style="margin-top:6px">Conta tudo até este mês, inclusive parcelas já faturadas.</div></div>
   ${noIncome ? `<div class="card"><h2>Comece aqui</h2>Cadastre o salário de vocês em <b>Ajustes → Rendas</b> para a divisão proporcional funcionar.<div class="actions"><button onclick="tab='ajustes';render()">Ir para Ajustes</button></div></div>` : ''}
+  ${vClosingCard()}
   ${vBudgetAlert(curYm)}
   <div class="card"><h2>Resumo do mês</h2>
     <div class="grid2">
@@ -327,6 +329,7 @@ function vHome(){
     <div class="row"><span>Sobra ${esc(pname('a'))}</span><b class="${ia - sa < 0 ? 'bad' : 'ok'}">${brl(ia - sa)}</b></div>
     <div class="row"><span>Sobra ${esc(pname('b'))}</span><b class="${ib - sb < 0 ? 'bad' : 'ok'}">${brl(ib - sb)}</b></div>
     ${saved ? `<div class="row"><span>🐷 Guardado no mês</span><b class="ok">${brl(saved)}</b></div>` : ''}
+    <div class="actions"><button class="ghost" onclick="openClosing(curYm)">📊 ${curYm < ymOf(today()) ? 'Ver fechamento do mês' : 'Resumo detalhado do mês'}</button></div>
   </div>
   ${next.some(n => n.inst) ? `<div class="card"><h2>Já comprometido nos próximos meses</h2>
     ${next.map(n => `<div class="row"><div><div>${monthName(n.ym).split(' ')[0]}</div><div class="small mute">parcelas ${brl(n.inst)} · fixas ${brl(n.fix)}</div></div><b>${brl(n.inst + n.fix)}</b></div>`).join('')}
@@ -507,7 +510,7 @@ function openTx(id, preset){
   const method = t.card ? 'card:' + t.card : t.method;
   window._txExtra = !id && preset?.fixedId ? {fixedId: preset.fixedId, fixedYm: preset.fixedYm} : {};
   const src = preset?._src;
-  window._notifId = !id && preset?._notifId || null;
+  window._notifId = !id && preset?._notifId || null; window._dupOk = false;
   openSheet(`<h3>${id ? 'Editar lançamento' : 'Novo gasto'}</h3>
     ${!id && !src ? `<div class="seg" style="margin-bottom:10px"><button type="button" class="chip" onclick="pasteNotif()">📋 Colar notificação</button><button type="button" class="chip" onclick="pickPrint()">📷 Ler print</button></div>` : ''}
     ${src ? `<div class="note" style="margin:0 0 10px">✨ Preenchido a partir ${src === 'print' ? 'do print' : src === 'link' ? 'da automação' : src === 'notif' ? 'da notificação do banco' : 'da notificação'}. Confira e toque em Salvar.</div>` : ''}
@@ -523,7 +526,8 @@ function openTx(id, preset){
     <label>De quem é esse gasto?</label>${chips('split', splitOpts(), t.split)}
     <div class="note" id="splitHint"></div>
     <label>Data</label><input id="f_date" type="date" value="${t.date}">
-    <div class="actions">${id ? `<button class="danger" onclick="if(confirm('Apagar este lançamento?')){dispatch('delTx',{id:'${id}'});closeSheet()}">Apagar</button>` : ''}<button onclick="saveTx('${id || ''}')">Salvar</button></div>`);
+    <div id="dupWarn"></div>
+    <div class="actions">${id ? `<button class="danger" onclick="if(confirm('Apagar este lançamento?')){dispatch('delTx',{id:'${id}'});closeSheet()}">Apagar</button>` : ''}<button id="txSave" onclick="saveTx('${id || ''}')">Salvar</button></div>`);
   refreshMethod(method);
   const hint = () => {
     const amt = parseMoney($('#f_amount').value), ym = ymOf($('#f_date').value || today()), s = shares(val('split'), ym, amt), payer = val('payer'), other = payer === 'a' ? 'b' : 'a';
@@ -541,6 +545,16 @@ function openTx(id, preset){
 }
 function saveTx(id){
   const amount = parseMoney($('#f_amount').value); if (amount <= 0) return toast('Informe o valor');
+  if (!id && !window._dupOk){
+    const dup = findDup(amount, $('#f_date').value || today());
+    if (dup){
+      window._dupOk = true;
+      $('#dupWarn').innerHTML = `<div class="note" style="border:1px solid #f59e0b;margin-top:12px">⚠️ <b>Parece que já foi lançado:</b><br>${dupText(dup)}<br><span class="small">Se for outra compra, toque em "Salvar mesmo assim".</span></div>`;
+      $('#txSave').textContent = 'Salvar mesmo assim';
+      $('#dupWarn').scrollIntoView({behavior: 'smooth', block: 'center'});
+      return;
+    }
+  }
   const m = val('method'), isCard = m.startsWith('card:'), old = id ? D().tx.find(x => x.id === id) : window._txExtra || {};
   dispatch('tx', {...old, id: id || uid(), amount, desc: $('#f_desc').value.trim(), category: val('cat'), payer: val('payer'), split: val('split'),
     date: $('#f_date').value || today(), method: isCard ? 'Cartão' : m, card: isCard ? m.slice(5) : null, installments: isCard ? Number($('#f_inst').value) : 1});
@@ -640,6 +654,98 @@ function saveSaving(sign){
   closeSheet(); toast('Reserva atualizada');
 }
 
+
+
+
+/* ================= lembretes de vencimento (app Android) ================= */
+const remMode = () => localStorage.getItem('remind') || 'mine';     // mine | all | off
+function dueDate(ym, day){ const [y, m] = ym.split('-').map(Number); const last = new Date(y, m, 0).getDate(); return `${ym}-${String(Math.min(day, last)).padStart(2, '0')}`; }
+function upcomingDues(){
+  const d = D(), me = cfg.me || 'a', mode = remMode(), out = [], all = allParts(), now = ymOf(today());
+  for (const ym of [now, addMonths(now, 1)]){
+    const paid = new Set(d.tx.filter(t => t.fixedId && t.fixedYm === ym).map(t => t.fixedId));
+    d.fixed.filter(f => f.active !== false && f.start <= ym && !paid.has(f.id) && (mode === 'all' || (f.payer || 'a') === me))
+      .forEach(f => out.push({date: dueDate(ym, f.dueDay), label: f.desc, amount: f.amount}));
+    d.cards.filter(c => mode === 'all' || c.owner === me).forEach(c => {
+      const tot = all.filter(p => p.tx.card === c.id && p.ym === ym).reduce((s, p) => s + p.amount, 0);
+      if (tot > 0) out.push({date: dueDate(ym, Number(c.dueDay)), label: 'Fatura ' + c.name, amount: tot});
+    });
+  }
+  return out.filter(x => x.date >= today()).sort((x, y) => x.date.localeCompare(y.date));
+}
+let lastRemJson = null;
+function pushReminders(){
+  if (!isAndroidApp || typeof Android.setReminders !== 'function' || !cfg || cfg.demo) return;
+  const items = [];
+  if (remMode() !== 'off'){
+    const byDate = {}; upcomingDues().forEach(x => (byDate[x.date] = byDate[x.date] || []).push(x));
+    for (const [date, list] of Object.entries(byDate)){
+      const text = list.map(x => `${x.label} ${brl(x.amount)}`).join(' · ');
+      const at = h => new Date(date + `T${h}:00`).getTime();
+      items.push({id: 'v' + date + 'a', at: at('09:00') - 864e5, title: `Amanhã vence: ${brl(list.reduce((s, x) => s + x.amount, 0))}`, text});
+      items.push({id: 'v' + date + 'b', at: at('09:00'), title: `Vence hoje: ${brl(list.reduce((s, x) => s + x.amount, 0))}`, text});
+    }
+  }
+  const json = JSON.stringify(items.filter(i => i.at > Date.now()));
+  if (json !== lastRemJson){ lastRemJson = json; Android.setReminders(json); }
+}
+function setRemind(v){ localStorage.setItem('remind', v); lastRemJson = null; pushReminders(); render(); }
+
+
+/* ================= fechamento do mês ================= */
+function monthStats(ym){
+  const ps = allParts().filter(p => p.ym === ym), d = D();
+  const sum = f => ps.filter(f).reduce((s, p) => s + p.amount, 0);
+  const tot = sum(() => true), sa = ps.reduce((s, p) => s + p.a, 0), sb = tot - sa;
+  const cats = {}; ps.forEach(p => cats[p.tx.category] = (cats[p.tx.category] || 0) + p.amount);
+  const saved = k => d.savings.filter(x => ymOf(x.date) === ym && x.owner === k).reduce((s, x) => s + x.amount, 0);
+  const big = ps.slice().sort((x, y) => y.amount - x.amount)[0];
+  return {ym, n: ps.length, tot, sa, sb, ia: incomeFor('a', ym), ib: incomeFor('b', ym), cats, big,
+    paidA: sum(p => p.tx.payer === 'a'), paidB: sum(p => p.tx.payer === 'b'), savA: saved('a'), savB: saved('b'), savJ: saved('joint')};
+}
+const pctChange = (a, b) => b ? Math.round((a - b) / b * 100) : null;
+function openClosing(ym){
+  const m = monthStats(ym), p = monthStats(addMonths(ym, -1)), b = D().budgets || {};
+  const ch = pctChange(m.tot, p.tot), name = monthName(ym);
+  const over = Object.entries(b).filter(([id, lim]) => (m.cats[id] || 0) > lim);
+  const catList = Object.entries(m.cats).sort((x, y) => y[1] - x[1]);
+  const person = (k, inc, part, sav, paid) => `<div class="tile"><div class="small mute"><span class="dot ${k}"></span>${esc(pname(k))}</div>
+    <div class="small">Renda <b>${brl(inc)}</b></div><div class="small">Parte nos gastos <b>${brl(part)}</b></div><div class="small">Pagou <b>${brl(paid)}</b></div>
+    <div class="small">Sobrou <b class="${inc - part < 0 ? 'bad' : 'ok'}">${brl(inc - part)}</b></div>${sav ? `<div class="small">Guardou <b class="ok">${brl(sav)}</b></div>` : ''}</div>`;
+  const bal = balance();
+  openSheet(`<h3>📊 Fechamento de ${name.toLowerCase()}</h3>
+    <div class="row" style="padding-top:0"><span>Gastos do mês</span><span class="big">${brl(m.tot)}</span></div>
+    <div class="small mute">${m.n} lançamento(s)${ch != null ? ` · <b class="${ch > 0 ? 'bad' : 'ok'}">${ch > 0 ? '+' : ''}${ch}%</b> em relação a ${monthName(p.ym).split(' ')[0].toLowerCase()} (${brl(p.tot)})` : ''}</div>
+    <div class="grid2" style="margin-top:12px">${person('a', m.ia, m.sa, m.savA, m.paidA)}${person('b', m.ib, m.sb, m.savB, m.paidB)}</div>
+    ${m.savJ ? `<div class="small" style="margin-top:8px">💑 Reserva do casal: <b class="ok">${brl(m.savJ)}</b></div>` : ''}
+    <label>Acerto entre vocês (hoje)</label>
+    <div>${bal === 0 ? '<span class="ok">Tudo acertado 🎉</span>' : `<b>${esc(pname(bal > 0 ? 'b' : 'a'))}</b> deve <b>${brl(Math.abs(bal))}</b> para <b>${esc(pname(bal > 0 ? 'a' : 'b'))}</b>`}</div>
+    ${over.length ? `<label>Limites estourados</label>${over.map(([id, lim]) => `<div class="row"><span>${catOf(id).icon} ${esc(catOf(id).name)}</span><span class="bad">${brl(m.cats[id])} de ${brl(lim)} (+${brl(m.cats[id] - lim)})</span></div>`).join('')}`
+      : Object.keys(b).length ? '<label>Limites</label><div class="ok">Todas as categorias ficaram dentro do limite ✅</div>' : ''}
+    <label>Por categoria (comparado ao mês anterior)</label>
+    ${catList.length ? catList.map(([id, v]) => { const c = pctChange(v, p.cats[id] || 0);
+      return `<div class="row"><span>${catOf(id).icon} ${esc(catOf(id).name)}</span><span>${brl(v)} ${c == null ? '<span class="small mute">novo</span>' : `<span class="small ${c > 10 ? 'bad' : c < -10 ? 'ok' : 'mute'}">${c > 0 ? '+' : ''}${c}%</span>`}</span></div>`; }).join('') : '<div class="empty">Sem gastos.</div>'}
+    ${m.big ? `<label>Maior gasto</label><div>${esc(m.big.tx.desc || catOf(m.big.tx.category).name)} · <b>${brl(m.big.amount)}</b> <span class="small mute">(${esc(pname(m.big.tx.payer))}, ${fmtDate(m.big.tx.date)})</span></div>` : ''}
+    <div class="actions"><button class="ghost" onclick="closeSheet()">Fechar</button>${bal ? `<button onclick="closeSheet();openSettle(${Math.abs(bal)}, '${bal > 0 ? 'b' : 'a'}')">Registrar acerto</button>` : ''}</div>`);
+  localStorage.setItem('closingSeen', ym);
+}
+function vClosingCard(){
+  const now = ymOf(today()), prev = addMonths(now, -1);
+  if (Number(today().slice(8)) > 10 || localStorage.getItem('closingSeen') === prev || curYm !== now) return '';
+  if (!allParts().some(p => p.ym === prev)) return '';
+  const m = monthStats(prev);
+  return `<div class="card" style="border-color:var(--pri)"><div class="row" style="padding:0"><div><b>📊 ${monthName(prev).split(' ')[0]} fechou</b><div class="small mute">${brl(m.tot)} em gastos · veja como foi</div></div><button class="sm" onclick="openClosing('${prev}')">Ver resumo</button></div></div>`;
+}
+
+/* ================= duplicados ================= */
+/* Mesmo valor (total da compra), data até 3 dias de diferença. */
+function findDup(amount, date, exceptId){
+  if (!amount) return null;
+  const t0 = new Date(date + 'T12:00').getTime();
+  return D().tx.filter(t => t.id !== exceptId && t.amount === amount && Math.abs(new Date(t.date + 'T12:00').getTime() - t0) <= 3 * 864e5)
+    .sort((x, y) => Math.abs(new Date(x.date).getTime() - t0) - Math.abs(new Date(y.date).getTime() - t0))[0] || null;
+}
+const dupText = t => `${esc(t.desc || catOf(t.category).name)} · ${brl(t.amount)} · ${fmtDate(t.date)} · lançado por ${esc(pname(t.payer))}`;
 
 /* ================= estabelecimentos ================= */
 function merchantList(){
@@ -932,6 +1038,8 @@ async function handleIncoming(){
   if (q.get('auto') === '1' && p.dir !== 'in' && !p.partner){
     const t = {id: uid(), date: today(), payer: cfg.me || 'a', split: 'prop', category: 'outros', method: 'Pix', card: null, installments: 1, desc: '', ...p};
     delete t._src; delete t._warn; if (!t.card){ t.installments = 1; }
+    const dup = findDup(t.amount, t.date);
+    if (dup){ p._src = 'link'; openTx(null, p); return toast('Parece já lançado, confira antes de salvar'); }
     dispatch('tx', t); tab = 'extrato'; render();
     return toast(`Lançado: ${t.desc || 'gasto'} ${brl(t.amount)} — toque nele para ajustar`);
   }
@@ -962,7 +1070,8 @@ function vNotifCard(){
   const list = notifPending(); if (!list.length) return '';
   return `<div class="card" style="border-color:var(--pri)"><h2>📲 Compras detectadas (${list.length})</h2>
     ${list.slice(0, 8).map(it => { const p = parseNotif(it.text, it.app); const when = new Date(it.time);
-      const tag = p.partner ? '<span class="small ok">↔️ acerto</span> ' : p.dir === 'in' ? '<span class="small ok">⬇️ recebido</span> ' : '';
+      const dupT = p.dir !== 'in' && !p.partner && findDup(p.amount, p.date || new Date(it.time).toLocaleDateString('sv-SE'));
+      const tag = p.partner ? '<span class="small ok">↔️ acerto</span> ' : p.dir === 'in' ? '<span class="small ok">⬇️ recebido</span> ' : dupT ? '<span class="small warn">⚠️ já lançado?</span> ' : '';
       return `<div class="row"><div style="min-width:0"><div>${tag}<b>${p.amount ? brl(p.amount) : '?'}</b> ${esc(p.partner || p.dir === 'in' ? (p.party || '') : (p.desc || ''))}</div>
         <div class="small mute">${esc(it.app)} · ${when.toLocaleDateString('pt-BR', {day:'2-digit', month:'2-digit'})} ${when.toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'})}</div></div>
         <span style="white-space:nowrap"><button class="sm" onclick="launchNotif('${esc(it.id)}')">${p.partner ? 'Acertar' : p.dir === 'in' ? 'Ver' : 'Lançar'}</button> <button class="danger sm" onclick="ignoreNotif('${esc(it.id)}')">✕</button></span></div>`; }).join('')}
@@ -979,6 +1088,10 @@ function vAndroidCard(){
     ${hasBat ? step(bat, 'Funcionar com a tela desligada', `<button class="sm" onclick="Android.requestIgnoreBattery()">Permitir</button>`)
       : step(false, 'Bateria: em Configurações → Apps → Finanças → Bateria, escolha <b>Sem restrições</b>', `<button class="sm ghost" onclick="Android.openAppInfo()">Abrir</button>`)}
     ${ok ? '' : `<div class="small mute" style="margin-top:6px">Se "Ler notificações" disser que é <b>configuração restrita</b>: <a href="#" onclick="Android.openAppInfo();return false" style="color:var(--pri)">abra as informações do app</a>, toque em ⋮ e em "Permitir configurações restritas".</div>`}
+    <label>Lembrete de contas a vencer (1 dia antes e no dia, às 9h)</label>
+    ${typeof Android.setReminders === 'function' ? `<div class="seg">${[['mine','Só as minhas'],['all','Do casal'],['off','Desligado']].map(([v, l]) => `<button class="chip ${remMode() === v ? 'on' : ''}" onclick="setRemind('${v}')">${l}</button>`).join('')}</div>
+      ${remMode() !== 'off' ? (() => { const u = upcomingDues().slice(0, 3); return u.length ? `<div class="small mute" style="margin-top:6px">Próximos: ${u.map(x => `${esc(x.label)} (${fmtDate(x.date)})`).join(', ')}</div>` : ''; })() : ''}`
+      : '<div class="small mute">Disponível ao atualizar o app Android para a versão nova.</div>'}
     <div class="small mute" style="margin-top:8px">${ok ? 'Compras detectadas aparecem no Início para lançar com um toque. ' : ''}As notificações são lidas só neste celular; WhatsApp, Telegram e e-mail são ignorados. App ${esc(Android.version())}</div>
   </div>`;
 }
