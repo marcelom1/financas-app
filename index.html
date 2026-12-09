@@ -100,7 +100,7 @@ input.money{font-size:28px;font-weight:700;text-align:center}
 
 <script>
 /* ================= utilidades ================= */
-const APP_VERSION = '2026.12.09-9';
+const APP_VERSION = '2026.12.09-10';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -150,7 +150,16 @@ function applyOp(d, op){
     case 'settle': up('settlements', p); break;  case 'delSettle': del('settlements', p.id); break;
     case 'saving': up('savings', p); break;      case 'delSaving': del('savings', p.id); break;
     case 'cat': up('categories', p); break;
-    case 'delCat': del('categories', p.id); if (d.budgets) delete d.budgets[p.id]; break;
+    case 'delCat': {
+      const to = p.moveTo || 'outros', mv = x => x === p.id ? to : x;
+      del('categories', p.id);
+      d.tx = d.tx.map(t => t.category === p.id ? {...t, category: to} : t);
+      d.fixed = d.fixed.map(f => f.category === p.id ? {...f, category: to} : f);
+      d.merchants = Object.fromEntries(Object.entries(d.merchants || {}).map(([k, m]) => [k, {...m, category: mv(m.category)}]));
+      delete d.budgets[p.id];
+      if (!d.categories.some(c => c.id === to)) d.categories.push({id: to, icon: '📦', name: 'Outros'});
+      break;
+    }
     case 'budgets': d.budgets = {...p}; break;
     case 'merchant':
       d.merchants = {...(d.merchants || {}), [p.key]: {name: p.name, category: p.category}};
@@ -722,12 +731,24 @@ function budgetToast(cat, ym){
 }
 function openCat(id){
   const c = id ? D().categories.find(x => x.id === id) : {icon: '🏷️', name: ''};
-  const used = id && (D().tx.some(t => t.category === id) || D().fixed.some(f => f.category === id));
+  const nTx = id ? D().tx.filter(t => t.category === id).length : 0, nFix = id ? D().fixed.filter(f => f.category === id).length : 0;
+  const nM = id ? Object.values(D().merchants || {}).filter(m => m.category === id).length : 0, used = nTx + nFix + nM > 0;
+  const others = D().categories.filter(x => x.id !== id);
   openSheet(`<h3>${id ? 'Editar' : 'Nova'} categoria</h3>
     <div class="grid2" style="grid-template-columns:80px 1fr"><div><label>Ícone</label><input id="k_icon" value="${esc(c.icon)}" style="text-align:center;font-size:22px"></div>
     <div><label>Nome</label><input id="k_name" value="${esc(c.name)}" placeholder="ex: Academia"></div></div>
     <label>Limite mensal (opcional)</label><input id="k_lim" class="money" inputmode="decimal" placeholder="sem limite" value="${centsToInput((D().budgets || {})[id])}">
-    <div class="actions">${id ? `<button class="danger" onclick="${used ? "toast('Essa categoria tem lançamentos; renomeie em vez de apagar')" : `if(confirm('Apagar categoria?')){dispatch('delCat',{id:'${id}'});closeSheet()}`}">Apagar</button>` : ''}<button onclick="saveCat('${id || ''}')">Salvar</button></div>`);
+    ${id && used && others.length ? `<label>Ao apagar, mover o que está nela para</label>
+      <select id="k_move">${others.map(x => `<option value="${esc(x.id)}" ${x.id === 'outros' ? 'selected' : ''}>${esc(x.icon)} ${esc(x.name)}</option>`).join('')}</select>
+      <div class="small mute" style="margin-top:4px">Tem ${[nTx && nTx + ' lançamento(s)', nFix && nFix + ' despesa(s) fixa(s)', nM && nM + ' estabelecimento(s)'].filter(Boolean).join(', ')} nesta categoria.</div>` : ''}
+    <div class="actions">${id && others.length ? `<button class="danger" onclick="delCat('${id}')">Apagar</button>` : ''}<button onclick="saveCat('${id || ''}')">Salvar</button></div>`);
+}
+function delCat(id){
+  const c = D().categories.find(x => x.id === id), sel = $('#k_move'), to = sel ? sel.value : null;
+  const toName = to ? D().categories.find(x => x.id === to)?.name : null;
+  if (!confirm(`Apagar a categoria "${c.name}"?` + (toName ? ` O que está nela vai para "${toName}".` : ''))) return;
+  if (fC === id) fC = '';
+  dispatch('delCat', {id, moveTo: to || undefined}); closeSheet(); toast('Categoria apagada');
 }
 function saveCat(id){
   const name = $('#k_name').value.trim(); if (!name) return toast('Dê um nome');
