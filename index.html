@@ -62,7 +62,7 @@ nav button.on{color:var(--pri)}
 #sheet>div{background:var(--card);width:100%;max-width:640px;max-height:92vh;overflow:auto;border-radius:20px 20px 0 0;padding:16px 16px calc(20px + env(safe-area-inset-bottom))}
 #sheet h3{margin:0 0 12px;font-size:17px}
 label{display:block;font-size:12px;color:var(--mute);margin:12px 0 6px;font-weight:600}
-input,select{width:100%;font:inherit;font-size:16px;padding:11px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink)}
+input,select,textarea{width:100%;font:inherit;font-size:16px;padding:11px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink)}
 input.money{font-size:28px;font-weight:700;text-align:center}
 .chips{display:flex;flex-wrap:wrap;gap:6px}
 .chip{background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:99px;padding:7px 12px;font-weight:500;font-size:14px}
@@ -127,7 +127,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.10-9';
+const APP_VERSION = '2026.12.10-10';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -420,6 +420,7 @@ function vHome(){
   const next = [1, 2, 3].map(i => { const ym = addMonths(curYm, i); return {ym, inst: all.filter(p => p.ym === ym && p.n > 1).reduce((s, p) => s + p.amount, 0), fix: fixAt(ym)}; });
   return (isAndroidApp ? vUpdateCard() : '') + vAutoCard() + vNotifCard() + (authError ? `<div class="card" style="border-color:var(--bad)"><b class="bad">Não consegui salvar no GitHub</b><div class="small mute">O token pode ter vencido ou sido apagado. Seus lançamentos estão guardados neste aparelho.</div><div class="actions"><button onclick="openToken()">Atualizar token</button></div></div>` : '') + monthNav() + `
   ${vSimple(curYm)}
+  ${curYm === ymOf(today()) ? vForecastCard(curYm) : ''}
   <div class="card"><h2>Acerto entre vocês</h2><div>${balTxt}</div>
     ${bal ? `<div class="actions"><button onclick="openSettle(${Math.abs(bal)}, '${bal > 0 ? 'b' : 'a'}')">Registrar acerto (Pix)</button></div>` : ''}
     <div class="small mute" style="margin-top:6px">Conta tudo até este mês, inclusive parcelas já faturadas.</div></div>
@@ -513,6 +514,7 @@ function vReservas(){
     ${fundTot ? `<div class="row" style="margin-top:8px"><span>🐷 Nas caixinhas</span><b>${brl(fundTot)}</b></div>` : ''}
     <div class="row" style="margin-top:8px"><span>Total</span><b class="big">${brl(tot('a') + tot('b') + tot('joint') + fundTot)}</b></div>
     <div class="actions"><button onclick="openSaving(1)">Guardar</button><button class="ghost" onclick="openSaving(-1)">Retirar</button></div></div>
+  ${vGoalCard()}
   ${vFundsReserveCard()}
   <div class="card"><h2>Movimentações</h2>${list.length ? list.map(x => `<div class="row"><div><div>${esc(x.note || (x.amount > 0 ? 'Depósito' : 'Retirada'))}</div><div class="small mute">${fmtDate(x.date)}/${x.date.slice(2, 4)} · ${x.fund ? '🐷 caixinha' : x.owner === 'joint' ? 'Casal' : esc(pname(x.owner))}</div></div><span><b class="${x.amount < 0 ? 'bad' : 'ok'}">${brl(x.amount)}</b> <button class="danger sm" onclick="ask('Apagar?').then(ok=>{if(ok){dispatch('delSaving',{id:'${x.id}'})}})">✕</button></span></div>`).join('') : '<div class="empty">Nada guardado ainda.</div>'}</div>`;
 }
@@ -533,12 +535,12 @@ function vAjustes(){
     <div class="seg">${[['me', 'Só ' + esc(pname(cfg.me || 'a'))], ['prop', 'Proporcional'], ['half', 'Meio a meio']].map(([v, l]) => `<button class="chip ${defSplitPref() === v ? 'on' : ''}" onclick="localStorage.setItem('defSplit','${v}');render()">${l}</button>`).join('')}</div>
     <div class="small mute" style="margin-top:4px">Se o estabelecimento já tiver compras, repete a divisão da última vez.</div>
     <div class="actions"><button onclick="dispatch('people',{a:{name:$('#na').value.trim()||'Pessoa A'},b:{name:$('#nb').value.trim()||'Pessoa B'}});toast('Nomes salvos')">Salvar nomes</button></div></div>
-  <div class="card"><h2>🤖 IA para organizar prints (opcional)</h2>
+  <div class="card"><h2>🤖 IA: organizar prints e análise (opcional)</h2>
     <div class="small mute">Sem chave: use "Organizar com IA" → copiar instruções → ChatGPT/Gemini → colar resposta. Com uma chave grátis do Gemini fica automático.</div>
     <label>Chave do Gemini (Google AI Studio)</label>
     <input type="password" autocomplete="off" placeholder="AIza..." value="${esc(localStorage.getItem('geminiKey') || '')}" onchange="this.value.trim()?localStorage.setItem('geminiKey',this.value.trim()):localStorage.removeItem('geminiKey');toast(this.value.trim()?'Chave salva neste aparelho':'Chave removida')">
     <div class="small mute" style="margin-top:6px">Crie em <b>aistudio.google.com</b> → "Get API key". Fica salva só neste celular. No plano grátis o Google pode usar o conteúdo enviado para melhorar os serviços dele.</div>
-    <div class="actions"><button class="ghost sm" onclick="openAI()">Abrir "Organizar com IA"</button></div></div>
+    <div class="actions"><button class="ghost sm" onclick="openAI()">Organizar prints</button><button class="ghost sm" onclick="openAnalysis()">Análise</button></div></div>
   <div class="card"><h2>Livre de cada um e categorias da casa</h2>
     <div class="grid2">${['a', 'b'].map(k => `<div><label><span class="dot ${k}"></span>Livre de ${esc(pname(k))} / mês</label><input inputmode="decimal" placeholder="R$ 0,00" value="${centsToInput(allowance()[k])}" onchange="dispatch('settings',{allowance:{...allowance(),${k}:parseMoney(this.value)}});toast('Salvo')"></div>`).join('')}</div>
     <div class="small mute" style="margin-top:6px">O livre conta os gastos marcados como "Só ${esc(pname('a'))}" / "Só ${esc(pname('b'))}".</div>
@@ -917,6 +919,7 @@ function openClosing(ym){
       const by = m.catsBy[id] || {a: 0, b: 0};
       return `<div class="row"><span>${catOf(id).icon} ${esc(catOf(id).name)}<div class="small mute"><span class="dot a"></span>${brl(by.a)} · <span class="dot b"></span>${brl(by.b)}</div></span><span>${brl(v)} ${c == null ? '<span class="small mute">novo</span>' : `<span class="small ${c > 10 ? 'bad' : c < -10 ? 'ok' : 'mute'}">${c > 0 ? '+' : ''}${c}%</span>`}</span></div>`; }).join('') : '<div class="empty">Sem gastos.</div>'}
     ${m.big ? `<label>Maior gasto</label><div>${esc(m.big.tx.desc || catOf(m.big.tx.category).name)} · <b>${brl(m.big.amount)}</b> <span class="small mute">(${esc(pname(m.big.tx.payer))}, ${fmtDate(m.big.tx.date)})</span></div>` : ''}
+    <div class="actions"><button class="ghost" onclick="openAnalysis('Faça o fechamento de ${monthName(ym).toLowerCase()}: como foi o mês, o que estourou, o que melhorou em relação ao mês anterior e uma meta simples para o próximo mês.', true)">🤖 Análise da IA</button></div>
     <div class="actions"><button class="ghost" onclick="closeSheet()">Fechar</button>${bal ? `<button onclick="closeSheet();openSettle(${Math.abs(bal)}, '${bal > 0 ? 'b' : 'a'}')">Registrar acerto</button>` : ''}</div>`);
   localStorage.setItem('closingSeen', ym);
 }
@@ -1354,25 +1357,33 @@ function pickAIPrints(){
   const i = document.createElement('input'); i.type = 'file'; i.accept = 'image/*'; i.multiple = true;
   i.onchange = () => i.files.length && runGemini([...i.files]); i.click();
 }
+async function geminiCall(contents, sys){
+  const key = localStorage.getItem('geminiKey'); if (!key) throw new Error('configure a chave do Gemini em Ajustes');
+  const models = [localStorage.getItem('geminiModel'), 'gemini-flash-lite-latest', 'gemini-flash-latest', 'gemini-2.5-flash-lite', 'gemini-2.5-flash'].filter(Boolean);
+  let lastErr = '';
+  for (const m of [...new Set(models)]){
+    let r, j;
+    try{ r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {method: 'POST',
+      headers: {'Content-Type': 'application/json', 'x-goog-api-key': key},
+      body: JSON.stringify({contents, ...(sys ? {systemInstruction: {parts: [{text: sys}]}} : {}), generationConfig: {temperature: sys ? 0.4 : 0}})}); }
+    catch(e){ throw new Error('sem internet'); }
+    j = await r.json().catch(() => ({}));
+    if (r.ok){ const out = (j.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('\n'); if (out){ localStorage.setItem('geminiModel', m); return out; } lastErr = 'resposta vazia'; continue; }
+    lastErr = j.error?.message || ('HTTP ' + r.status);
+    if (r.status === 400 && /api key/i.test(lastErr)) break;
+    if (r.status === 429) lastErr = 'limite grátis atingido; tente mais tarde ou use o modo manual';
+  }
+  throw new Error(lastErr);
+}
 async function runGemini(files){
   const key = localStorage.getItem('geminiKey'); if (!key) return toast('Configure a chave do Gemini em Ajustes');
   openSheet(`<h3>🤖 Organizando ${files.length} print(s)…</h3><div class="empty" id="aiMsg">Preparando imagens</div>`);
   try{
     const imgs = []; for (const f of files) imgs.push(await shrinkImage(f));
     $('#aiMsg').textContent = 'Enviando para o Gemini (pode levar uns segundos)…';
-    const models = [localStorage.getItem('geminiModel'), 'gemini-flash-lite-latest', 'gemini-flash-latest', 'gemini-2.5-flash-lite', 'gemini-2.5-flash'].filter(Boolean);
-    let out = '', lastErr = '';
-    for (const m of [...new Set(models)]){
-      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {method: 'POST',
-        headers: {'Content-Type': 'application/json', 'x-goog-api-key': key},
-        body: JSON.stringify({contents: [{parts: [{text: aiPrompt()}, ...imgs.map(b => ({inline_data: {mime_type: 'image/jpeg', data: b}}))]}], generationConfig: {temperature: 0}})});
-      const j = await r.json().catch(() => ({}));
-      if (r.ok){ out = (j.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('\n'); localStorage.setItem('geminiModel', m); break; }
-      lastErr = j.error?.message || ('HTTP ' + r.status);
-      if (r.status === 400 && /api key/i.test(lastErr)) break;
-      if (r.status === 429) { lastErr = 'limite grátis do dia atingido; tente mais tarde ou use o modo manual'; continue; }
-    }
-    if (!out){ $('#aiMsg').innerHTML = `Não deu certo: ${esc(lastErr)}<div class="actions"><button class="ghost" onclick="openAI()">Usar modo manual</button></div>`; return; }
+    let out = '';
+    try{ out = await geminiCall([{parts: [{text: aiPrompt()}, ...imgs.map(b => ({inline_data: {mime_type: 'image/jpeg', data: b}}))]}]); }
+    catch(e){ $('#aiMsg').innerHTML = `Não deu certo: ${esc(e.message)}<div class="actions"><button class="ghost" onclick="openAI()">Usar modo manual</button></div>`; return; }
     const csv = cleanAIText(out);
     if (!/data\s*;\s*descri/i.test(csv)){ $('#aiMsg').textContent = 'A IA não devolveu a tabela. Tente de novo ou use o modo manual.'; return; }
     const rows = csvParse(csv), hd = (rows[0] || []).map(normTxt), col = re => hd.findIndex(h => re.test(h)), data = rows.slice(1);
@@ -1614,6 +1625,200 @@ function openLivre(){
     <div class="actions"><button class="ghost" onclick="closeSheet();tab='ajustes';render()">Mudar valores</button><button onclick="closeSheet()">Fechar</button></div>`);
 }
 let homeDetail = localStorage.getItem('homeDetail') === '1';
+
+/* ================= previsão do mês (sem IA) ================= */
+function forecast(ym){
+  const pace = monthPace(ym); if (pace == null) return null;
+  const [y, m] = ym.split('-').map(Number), days = new Date(y, m, 0).getDate(), dnow = Number(today().slice(8));
+  const ps = allParts().filter(p => p.ym === ym && !p.tx.fixedId);
+  const sum = l => l.reduce((a, p) => a + p.amount, 0);
+  // o que já veio "pronto" (parcelas, fatura de compras do mês passado) não segue o ritmo; o resto é projetado até o fim do mês
+  const proj = (f, limit) => {
+    const sel = ps.filter(f), live = sel.filter(p => p.n === 1 && ymOf(p.tx.date) === ym);
+    const spent = sum(sel), liveSum = sum(live), base = spent - liveSum, rate = liveSum / dnow;
+    const projected = base + Math.round(rate * days);
+    let day = null;
+    if (limit && spent < limit && projected > limit && rate > 0) day = Math.min(days, Math.max(dnow, Math.ceil((limit - base) / rate)));
+    return {limit, spent, projected, day, over: !!limit && spent > limit, risk: !!limit && projected > limit};
+  };
+  const lim = budgetRows(ym).filter(r => r.limit);
+  const cats = lim.filter(r => !r.fund && !isFund(r.id)).map(r => ({id: r.id, label: catOf(r.id).icon + ' ' + esc(catOf(r.id).name), ...proj(p => inCat(p.tx.category, r.id), r.limit)}));
+  const casa = {label: '🏠 Casa (variáveis)', ...proj(p => p.tx.split === 'prop' || p.tx.split === 'half', lim.reduce((a, r) => a + r.limit, 0))};
+  const livre = ['a', 'b'].filter(k => allowance()[k]).map(k => ({k, label: `<span class="dot ${k}"></span>Livre de ${esc(pname(k))}`, ...proj(p => p.tx.split === k, allowance()[k])}));
+  return {dnow, days, casa, livre, cats};
+}
+function fcLine(x){
+  const st = x.over ? `<span class="bad">já passou ${brl(x.spent - x.limit)}</span>` : x.risk ? `<span class="warn">estoura ~dia ${x.day}</span>` : `<span class="ok">dentro ✅</span>`;
+  return `<div class="row"><div><div>${x.label}</div><div class="small mute">${brl(x.spent)} até agora → ~${brl(x.projected)} de ${brl(x.limit)}</div></div><span class="small" style="text-align:right;white-space:nowrap">${st}</span></div>`;
+}
+function fcLines(f){
+  const risky = f.cats.filter(c => c.risk && !c.over);
+  return [f.casa.limit ? fcLine(f.casa) : '', ...f.livre.map(fcLine), ...risky.map(fcLine)].join('');
+}
+function vForecastCard(ym){
+  const f = forecast(ym);
+  if (!f || f.dnow < 3) return `<div class="card"><div class="row" style="padding:0"><span>🤖 Análise das finanças</span><button class="sm" onclick="openAnalysis()">Abrir</button></div></div>`;
+  return `<div class="card"><h2>🔮 Previsão do mês</h2>${fcLines(f)}
+    <div class="small mute" style="margin-top:6px">Dia ${f.dnow} de ${f.days}. Mantendo o ritmo de gastos deste mês.</div>
+    <div class="actions"><button class="ghost" onclick="openAnalysis()">🤖 Análise e perguntas para a IA</button></div></div>`;
+}
+
+/* ================= gastos repetidos / assinaturas (sem IA) ================= */
+function recurring(){
+  const now = ymOf(today()), from = addMonths(now, -5), g = {};
+  D().tx.filter(t => !t.fixedId && (t.installments || 1) === 1 && t.desc && t.amount > 0 && ymOf(t.date) >= from)
+    .forEach(t => { const k = merchantKey(t.desc); if (k) (g[k] = g[k] || []).push(t); });
+  return Object.entries(g).map(([k, ts]) => {
+    const amts = ts.map(t => t.amount).sort((a, b) => a - b), med = amts[Math.floor(amts.length / 2)];
+    const sim = ts.filter(t => Math.abs(t.amount - med) <= Math.max(med * .1, 100)), ms = new Set(sim.map(t => ymOf(t.date)));
+    if (ms.size < 2 || sim.length > ms.size * 1.5) return null;          // ~1 cobrança parecida por mês
+    const last = sim.map(t => t.date).sort().pop(), lt = sim.find(t => t.date === last);
+    return {key: k, name: (D().merchants || {})[k]?.name || titleCase(lt.desc.replace(/[\s*#-]+\d+$/, '').trim()), amount: med, months: ms.size, last,
+      category: lt.category, stale: monthsBetween(ymOf(last), now) >= 2};
+  }).filter(Boolean).sort((a, b) => b.amount - a.amount);
+}
+function recLines(list){
+  return list.map(r => `<div class="row" onclick="closeSheet();fQ='${esc(r.name).replace(/'/g, '')}';fC='';fP='';tab='extrato';render()"><div><div>${catOf(r.category).icon} ${esc(r.name)}</div>
+    <div class="small mute">${r.months} meses · última ${fmtDate(r.last)}${r.stale ? ' · <span class="warn">parou?</span>' : ''}</div></div>
+    <div style="text-align:right"><b>${brl(r.amount)}</b><div class="small mute">${brl(r.amount * 12)}/ano</div></div></div>`).join('');
+}
+
+/* ================= meta da reserva de emergência (sem IA) ================= */
+function reserveGoal(){
+  const ym = ymOf(today()), ids = fundIds().filter(id => fundsCfg()[id].reserve);
+  if (!ids.length) return null;
+  const bal = ids.reduce((a, id) => a + fundState(id, ym).balance, 0);
+  const last3 = [0, 1, 2].map(i => addMonths(ym, -i));
+  const avg = Math.round(D().savings.filter(x => ids.includes(x.fund) && last3.includes(ymOf(x.date))).reduce((a, x) => a + x.amount, 0) / 3);
+  const plan = ids.reduce((a, id) => a + ((D().budgets || {})[id] || 0), 0), monthly = plan || avg;
+  const fixed = D().fixed.filter(f => f.active !== false && f.start <= ym).reduce((a, f) => a + f.amount, 0);
+  const vari = budgetRows(ym).filter(r => r.limit && !r.fund && !isFund(r.id)).reduce((a, r) => a + r.limit, 0);
+  const essential = fixed + vari, suggested = Math.round(essential * 6 / 100000) * 100000;
+  const goal = (D().settings || {}).reserveGoal || suggested, missing = Math.max(0, goal - bal);
+  const months = missing && monthly > 0 ? Math.ceil(missing / monthly) : 0;
+  return {bal, goal, custom: !!(D().settings || {}).reserveGoal, suggested, essential, monthly, plan, avg, missing, months, eta: months ? addMonths(ym, months) : null, pct: goal ? bal / goal : 0};
+}
+function goalLine(g){
+  return g.missing ? (g.months ? `faltam <b>${brl(g.missing)}</b> · guardando ${brl(g.monthly)}/mês, vocês chegam em <b>${monthName(g.eta).toLowerCase()}</b> (${g.months} ${g.months === 1 ? 'mês' : 'meses'})`
+    : `faltam <b>${brl(g.missing)}</b> · defina quanto guardar por mês para ver a data`) : '<span class="ok">meta atingida 🎉</span>';
+}
+function vGoalCard(){
+  const g = reserveGoal(); if (!g) return '';
+  return `<div class="card"><h2>🎯 Meta da reserva de emergência</h2>
+    <div class="row" style="padding-top:0"><span>${brl(g.bal)} de ${brl(g.goal)}</span><b>${Math.round(g.pct * 100)}%</b></div>
+    <div class="bar"><i class="${g.pct >= 1 ? '' : ''}" style="width:${Math.min(g.pct, 1) * 100}%"></i></div>
+    <div class="small" style="margin-top:6px">${goalLine(g)}</div>
+    <div class="small mute" style="margin-top:6px">${g.custom ? 'Meta definida por vocês.' : 'Meta sugerida:'} 6 meses do custo essencial (fixas + limites da casa = ${brl(g.essential)}/mês)${g.custom ? ` seria ${brl(g.suggested)}` : ''}.</div>
+    <div class="actions"><button class="ghost sm" onclick="setGoal()">Mudar meta</button>${g.custom ? `<button class="ghost sm" onclick="dispatch('settings',{reserveGoal:0});toast('Usando a meta sugerida')">Usar sugerida</button>` : ''}</div></div>`;
+}
+async function setGoal(){
+  const v = await askText('Meta da reserva de emergência (R$):', 'Ex: 50.000'); if (v == null || v === false) return;
+  const c = parseMoney(String(v)); if (!(c > 0)) return toast('Valor inválido');
+  dispatch('settings', {reserveGoal: c}); toast('Meta salva');
+}
+
+/* ================= análise com IA ================= */
+const P1 = 'Pessoa 1', P2 = 'Pessoa 2';
+const AI_SYS = `Você é um consultor financeiro pessoal de um casal brasileiro (${P1} e ${P2}). Responda em português do Brasil, de forma curta (até 12 linhas), direta e prática, como numa conversa. Use os números do resumo; não invente dados e diga quando faltar informação. Use listas com "-" e **negrito** nos valores importantes. Não recomende produtos financeiros, bancos ou investimentos específicos.`;
+const brlAI = c => brl(c).replace(/\s/g, ' ');
+function finSummary(){
+  const ym = ymOf(today()), A = P1, B = P2, months = [5, 4, 3, 2, 1, 0].map(i => addMonths(ym, -i)), d = D();
+  const L = [];
+  L.push(`Hoje: ${today().split('-').reverse().join('/')}. Gastos da casa divididos proporcionalmente à renda; cada um tem um valor "livre" por mês para gastos pessoais.`);
+  L.push(`Renda mensal (mês atual): ${A} ${brlAI(totalIncome('a', ym))}, ${B} ${brlAI(totalIncome('b', ym))}.`);
+  L.push(`Livre combinado por mês: ${A} ${brlAI(allowance().a)}, ${B} ${brlAI(allowance().b)}.`);
+  const fx = d.fixed.filter(f => f.active !== false && f.start <= ym);
+  if (fx.length) L.push(`Contas fixas (${brlAI(fx.reduce((a, f) => a + f.amount, 0))}/mês): ` + fx.map(f => `${f.desc} ${brlAI(f.amount)}`).join('; ') + '.');
+  const lims = budgetRows(ym).filter(r => r.limit && !isFund(r.id));
+  if (lims.length) L.push('Limites mensais: ' + lims.map(r => `${catOf(r.id).name} ${brlAI(r.limit)}`).join('; ') + '.');
+  L.push('\nPor mês (gasto total | casa variáveis | livre ' + A + ' | livre ' + B + ' | contas fixas pagas | guardado):');
+  months.forEach(m => {
+    const ps = allParts().filter(p => p.ym === m); if (!ps.length && m !== ym) return;
+    const s = f => brlAI(ps.filter(f).reduce((a, p) => a + p.amount, 0));
+    const sav = d.savings.filter(x => ymOf(x.date) === m).reduce((a, x) => a + x.amount, 0);
+    L.push(`- ${monthName(m)}${m === ym ? ' (em andamento)' : ''}: ${s(() => true)} | ${s(p => !p.tx.fixedId && (p.tx.split === 'prop' || p.tx.split === 'half'))} | ${s(p => !p.tx.fixedId && p.tx.split === 'a')} | ${s(p => !p.tx.fixedId && p.tx.split === 'b')} | ${s(p => !!p.tx.fixedId)} | ${brlAI(sav)}`);
+  });
+  L.push('\nPor categoria, últimos 3 meses:');
+  const last3 = months.slice(-3), cs = {};
+  allParts().filter(p => last3.includes(p.ym)).forEach(p => { const k = topCat(p.tx.category); (cs[k] = cs[k] || {})[p.ym] = (cs[k][p.ym] || 0) + p.amount; });
+  Object.entries(cs).sort((x, y) => (y[1][ym] || 0) - (x[1][ym] || 0)).forEach(([k, v]) => L.push(`- ${catOf(k).name}: ` + last3.map(m => `${monthName(m).split(' ')[0].slice(0, 3).toLowerCase()} ${brlAI(v[m] || 0)}`).join(', ')));
+  const mer = {};
+  allParts().filter(p => last3.includes(p.ym) && p.tx.desc && !p.tx.fixedId).forEach(p => { const k = merchantKey(p.tx.desc); if (!k) return; const o = mer[k] = mer[k] || {name: (d.merchants || {})[k]?.name || p.tx.desc, t: 0, n: 0}; o.t += p.amount; o.n++; });
+  const topM = Object.values(mer).sort((x, y) => y.t - x.t).slice(0, 20);
+  if (topM.length) L.push('\nOnde mais gastaram (últimos 3 meses): ' + topM.map(o => `${o.name} ${brlAI(o.t)} (${o.n}x)`).join('; ') + '.');
+  const f = forecast(ym);
+  if (f && f.dnow >= 3){
+    const fl = x => `${x.label.replace(/<[^>]+>/g, '').replace(pname('a'), A).replace(pname('b'), B).trim()}: ${brlAI(x.spent)} até agora, previsão ${brlAI(x.projected)} de ${brlAI(x.limit)}${x.over ? ' (já passou)' : x.risk ? ` (estoura ~dia ${x.day})` : ''}`;
+    L.push(`\nPrevisão do mês atual (dia ${f.dnow} de ${f.days}): ` + [f.casa.limit ? f.casa : null, ...f.livre, ...f.cats].filter(Boolean).map(fl).join('; ') + '.');
+  }
+  const rec = recurring();
+  if (rec.length) L.push('\nGastos que se repetem todo mês: ' + rec.map(r => `${r.name} ~${brlAI(r.amount)}/mês (${r.months} meses${r.stale ? ', parou há 2+ meses' : ''})`).join('; ') + '.');
+  const g = reserveGoal();
+  if (g) L.push(`\nReserva de emergência: ${brlAI(g.bal)} de meta ${brlAI(g.goal)}; guardando ${brlAI(g.monthly)}/mês${g.eta ? `, chega em ${monthName(g.eta)}` : ''}.`);
+  const all = allParts(), nx = [1, 2, 3].map(i => addMonths(ym, i)).map(m => `${monthName(m)} ${brlAI(all.filter(p => p.ym === m && p.n > 1).reduce((a, p) => a + p.amount, 0))}`);
+  L.push('Parcelas já comprometidas: ' + nx.join('; ') + '.');
+  const bal = balance(); L.push(`Acerto entre o casal hoje: ${bal === 0 ? 'ninguém deve' : `${bal > 0 ? B : A} deve ${brlAI(Math.abs(bal))} para ${bal > 0 ? A : B}`}.`);
+  return L.join('\n');
+}
+const AI_QS = [
+  ['📊 Analisar o mês', 'Analise o mês atual: onde estamos bem, onde estouramos ou vamos estourar, e uma sugestão prática para o resto do mês.'],
+  ['✂️ Onde economizar?', 'Onde dá para economizar? Aponte os 3 cortes mais fáceis, com quanto economizaria por mês.'],
+  ['📈 Comparar meses', 'Compare os últimos meses: o que subiu, o que caiu e o que merece atenção.'],
+  ['🔁 Assinaturas', 'Olhe os gastos que se repetem todo mês: algum parece esquecido, caro ou duplicado?'],
+  ['🛟 Reserva', 'Sobre a reserva de emergência: estamos no caminho certo? Quando chegamos na meta e o que aceleraria?'],
+  ['🛍️ Posso gastar?', '']];
+let aiChat = [];
+const toAI = t => { let s = String(t); [['a', P1], ['b', P2]].forEach(([k, P]) => { const n = pname(k); if (n && n.length > 1) s = s.replace(new RegExp(n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), P); }); return s; };
+const fromAI = t => String(t).replace(/Pessoa 1/g, pname('a')).replace(/Pessoa 2/g, pname('b'));
+function mdLite(t){
+  t = esc(fromAI(t)).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/^#{1,4}\s*(.+)$/gm, '<b>$1</b>').replace(/(^|\s)\*([^*\n]+)\*/g, '$1<i>$2</i>');
+  return t.split('\n').map(l => /^\s*[-*•]\s+/.test(l) ? `<div style="padding-left:14px;text-indent:-10px">• ${l.replace(/^\s*[-*•]\s+/, '')}</div>` : l.trim() ? `<div>${l}</div>` : '<div style="height:6px"></div>').join('');
+}
+function drawChat(){
+  const el = $('#aiChat'); if (!el) return;
+  el.innerHTML = aiChat.map(m => m.role === 'user' ? `<div class="small" style="margin:10px 0 4px;text-align:right"><span style="background:var(--pri);color:#fff;padding:6px 10px;border-radius:12px;display:inline-block;text-align:left">${esc(fromAI(m.text))}</span></div>`
+    : `<div class="note" style="margin:4px 0 8px">${m.wait ? '🤖 Pensando…' : m.err ? `<span class="bad">${esc(m.text)}</span>` : mdLite(m.text)}</div>`).join('');
+  el.lastElementChild?.scrollIntoView({behavior: 'smooth', block: 'start'});
+}
+function openAnalysis(q, auto){
+  const key = localStorage.getItem('geminiKey'), f = forecast(ymOf(today())), rec = recurring(), g = reserveGoal();
+  openSheet(`<h3>🤖 Análise</h3>
+    ${f && f.dnow >= 3 ? `<label>🔮 Previsão do mês</label>${fcLines(f) || '<div class="small mute">Sem limites definidos.</div>'}` : ''}
+    <label>🔁 Gastos que se repetem todo mês</label>
+    ${rec.length ? recLines(rec.slice(0, 8)) + `<div class="small mute" style="margin-top:4px">Somam ~${brl(rec.reduce((a, r) => a + r.amount, 0))}/mês (${brl(rec.reduce((a, r) => a + r.amount, 0) * 12)}/ano).</div>` : '<div class="small mute">Nada repetido ainda (precisa de pelo menos 2 meses de lançamentos).</div>'}
+    ${g ? `<label>🎯 Reserva de emergência</label><div class="small">${brl(g.bal)} de ${brl(g.goal)} · ${goalLine(g)}</div>` : ''}
+    <label>Perguntar para a IA</label>
+    <div class="chips" style="flex-wrap:wrap">${AI_QS.map(([l, t], i) => `<button type="button" class="chip" onclick="aiQuick(${i})">${l}</button>`).join('')}</div>
+    <div id="aiChat"></div>
+    <textarea id="aiQ" rows="2" placeholder="Pergunte o que quiser. Ex: dá para fazer uma viagem de R$ 4.000 em março?" style="margin-top:8px"></textarea>
+    <div class="actions">${key ? `<button onclick="askAI()">Perguntar</button>` : ''}<button class="ghost" onclick="copyAnalysis()">📋 Copiar para ${key ? 'outra IA' : 'o ChatGPT/Gemini'}</button></div>
+    <div class="small mute" style="margin-top:6px">${key ? 'Vai para o Gemini só um resumo: totais, categorias e nomes de lojas, sem os nomes de vocês e sem cartões.' : 'Sem chave do Gemini: copie e cole no ChatGPT ou Gemini. Com uma chave (Ajustes → IA) a resposta aparece aqui.'}</div>`);
+  drawChat();
+  if (q){ $('#aiQ').value = q; if (auto && key) askAI(); }
+}
+function aiQuick(i){
+  const [l, t] = AI_QS[i];
+  if (!t){ const el = $('#aiQ'); el.value = 'Dá para gastar R$ '; el.focus(); el.setSelectionRange(el.value.length, el.value.length); return toast('Complete com o valor e o que é'); }
+  $('#aiQ').value = t; localStorage.getItem('geminiKey') ? askAI() : copyAnalysis();
+}
+async function copyAnalysis(){
+  const q = ($('#aiQ')?.value || '').trim() || AI_QS[0][1];
+  const txt = `${AI_SYS}\n\nResumo das nossas finanças:\n${finSummary()}\n\nPergunta: ${toAI(q)}`;
+  if (await copyText(txt)) toast('Copiado. Cole no ChatGPT ou Gemini'); else toast('Não consegui copiar');
+}
+async function askAI(){
+  const q = ($('#aiQ')?.value || '').trim(); if (!q) return toast('Escreva uma pergunta');
+  if (aiChat.some(m => m.wait)) return;
+  $('#aiQ').value = '';
+  aiChat.push({role: 'user', text: toAI(q)}, {role: 'model', wait: true, text: ''}); drawChat();
+  const hist = aiChat.filter(m => !m.wait && !m.err);
+  const contents = [{role: 'user', parts: [{text: 'Resumo das nossas finanças:\n' + finSummary()}]}, {role: 'model', parts: [{text: 'Entendi o resumo. Pode perguntar.'}]},
+    ...hist.slice(-10).map(m => ({role: m.role, parts: [{text: m.text}]}))];
+  const slot = aiChat[aiChat.length - 1];
+  try{ slot.text = await geminiCall(contents, AI_SYS); slot.wait = false; }
+  catch(e){ slot.wait = false; slot.err = true; slot.text = 'Não deu certo: ' + e.message; }
+  drawChat();
+}
 
 /* ================= limites por categoria ================= */
 let catView = '';
