@@ -134,7 +134,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.10-17';
+const APP_VERSION = '2026.12.10-18';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -2330,11 +2330,21 @@ function restoreNotif(ids){
   lsSet('notifRestored', [...back.map(({ignoredAt, reason, ...x}) => ({...x, kept: true})), ...lsGet('notifRestored').filter(x => !ids.includes(x.id))]);   // kept: não some de novo sozinho
   render();
 }
+/* escondido: 20 toques seguidos (sem parar mais de 2 s) numa ignorada apaga de vez */
+const _ignTaps = {};
+function tapIgnored(id, inSheet){
+  const t = _ignTaps[id] = (Date.now() - (_ignTaps[id]?.at || 0) > 2000 ? {n: 0} : _ignTaps[id]); t.n++; t.at = Date.now();
+  if (t.n < 20) return;
+  delete _ignTaps[id];
+  lsSet('notifIgnored', lsGet('notifIgnored').filter(x => x.id !== id));
+  removeNotif(id); toast('Apagada de vez');
+  inSheet ? openIgnored() : render();
+}
 function openIgnored(){
   const list = ignoredList();
   openSheet(`<h3>Compras ignoradas</h3><div class="small mute" style="margin-bottom:8px">Ficam aqui por 30 dias (só neste celular). Recupere para lançar depois.</div>
     ${list.length ? list.map(it => { const p = parseNotif(it.text, it.app), w = new Date(it.time);
-      return `<div class="row"><div style="min-width:0"><div><b>${p.amount ? brl(p.amount) : '?'}</b> ${esc(p.desc || p.party || '')}</div>
+      return `<div class="row"><div style="min-width:0;flex:1;user-select:none" onclick="tapIgnored('${esc(it.id)}', true)"><div><b>${p.amount ? brl(p.amount) : '?'}</b> ${esc(p.desc || p.party || '')}</div>
         <div class="small mute">${esc(it.app)} · ${w.toLocaleDateString('pt-BR', {day:'2-digit', month:'2-digit'})} ${w.toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'})}</div></div>
         <button class="sm" onclick="restoreNotif(['${esc(it.id)}']);openIgnored();toast('Voltou para Compras detectadas')">Recuperar</button></div>`; }).join('')
       : '<div class="empty">Nenhuma compra ignorada nos últimos 30 dias.</div>'}
@@ -2387,7 +2397,7 @@ function vInbox(){
           ${exists ? `<button class="ghost sm" onclick="undoAuto('${esc(x.txId)}')">Desfazer</button>` : ''}</div>`; }).join('') : '<div class="empty">Nenhuma ainda.</div>'}</div>
     <div class="card"><h2>🗑️ Ignoradas (últimos 30 dias)</h2>
       ${ign.length ? ign.map(it => { const p = parseNotif(it.text, it.app);
-        return `<div class="row"><div style="min-width:0"><div>${it.reason === 'self' ? '<span class="small ok">↔️ entre suas contas</span> ' : ''}<b>${p.amount ? brl(p.amount) : '?'}</b> ${it.reason === 'self' ? (p.dir === 'in' ? 'entrou' : 'saiu') + (p.party ? ' · ' + esc(p.party) : '') : esc(p.desc || p.party || '')}</div>
+        return `<div class="row"><div style="min-width:0;flex:1;user-select:none" onclick="tapIgnored('${esc(it.id)}')"><div>${it.reason === 'self' ? '<span class="small ok">↔️ entre suas contas</span> ' : ''}<b>${p.amount ? brl(p.amount) : '?'}</b> ${it.reason === 'self' ? (p.dir === 'in' ? 'entrou' : 'saiu') + (p.party ? ' · ' + esc(p.party) : '') : esc(p.desc || p.party || '')}</div>
           <div class="small mute">${esc(it.app)} · ${fmtWhen(it.time)}</div></div>
           <button class="sm" onclick="restoreNotif(['${esc(it.id)}']);toast('Voltou para Aguardando você')">Recuperar</button></div>`; }).join('') : '<div class="empty">Nenhuma ignorada.</div>'}</div>`;
 }
