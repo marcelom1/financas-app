@@ -134,7 +134,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.10-19';
+const APP_VERSION = '2026.12.10-20';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -206,6 +206,10 @@ function applyOp(d, op){
     case 'card': up('cards', p); break;          case 'delCard': del('cards', p.id); break;
     case 'fixed': up('fixed', p); break;         case 'delFixed': del('fixed', p.id); break;
     case 'tx': up('tx', p); break;               case 'delTx': del('tx', p.id); break;
+    // desconsiderar: o lançamento sai das contas e vai para d.voided (dá para voltar)
+    case 'voidTx': { const t = d.tx.find(x => x.id === p.id); if (t){ del('tx', p.id); d.voided = [...(d.voided || []).filter(x => x.id !== p.id), {...t, voidAt: p.at, voidBy: p.by}]; } break; }
+    case 'unvoidTx': { const t = (d.voided || []).find(x => x.id === p.id); if (t){ d.voided = d.voided.filter(x => x.id !== p.id); const {voidAt, voidBy, ...rest} = t; up('tx', rest); } break; }
+    case 'delVoided': d.voided = (d.voided || []).filter(x => x.id !== p.id); break;
     case 'settle': up('settlements', p); break;  case 'delSettle': del('settlements', p.id); break;
     case 'saving': up('savings', p); break;      case 'delSaving': del('savings', p.id); break;
     case 'cat': up('categories', p); break;
@@ -249,7 +253,7 @@ function applyOp(d, op){
 }
 function opLabel(op){
   const p = op.p, n = k => D().people[k]?.name || k;
-  return ({tx:`Lançamento: ${p.desc || ''} ${brl(p.amount)}`, delTx:'Remove lançamento', income:`Renda de ${n(p.person)}`,
+  return ({tx:`Lançamento: ${p.desc || ''} ${brl(p.amount)}`, delTx:'Remove lançamento', voidTx:'Desconsidera lançamento', unvoidTx:'Volta a considerar lançamento', delVoided:'Apaga desconsiderado de vez', income:`Renda de ${n(p.person)}`,
     fixed:`Despesa fixa: ${p.desc || ''}`, card:`Cartão: ${p.name || ''}`, settle:`Acerto ${brl(p.amount)}`,
     saving:`Reserva ${brl(p.amount)}`, people:'Nomes', reset: p.scope === 'all' ? 'RESET: apagou todos os dados' : p.from || p.to || p.person ? `RESET: apagou movimentações${p.person ? ' de ' + n(p.person) : ''}${p.from ? ` de ${p.from} a ${p.to}` : ''}` : 'RESET: apagou lançamentos, acertos e reservas'})[op.t] || op.t;
 }
@@ -528,8 +532,9 @@ function vExtrato(){
     <select onchange="fC=this.value;render()" style="margin-bottom:8px">${catOptions(fC, 'Todas as categorias')}</select>
     ${fC ? (() => { const r = limitNodes(curYm).find(x => x.id === fC); return r ? `<div style="margin-bottom:8px">${catRow({...r, subs: []}, monthPace(curYm)).replace(/onclick="[^"]*"/, '')}</div>` : ''; })() : ''}
     <div id="txList">${txList()}</div>
-    <div class="small mute" style="margin-top:8px">Compras no cartão aparecem no mês da fatura.</div></div>
+    <div class="small mute" style="margin-top:8px">Compras no cartão aparecem ${monthView === 'compra' ? 'no mês da compra' : 'no mês da fatura'}.</div></div>
   ${vExtrasCard(curYm)}
+  ${(D().voided || []).length ? `<div class="actions" style="margin:0 0 12px"><button class="ghost" onclick="openVoided()">🚫 Desconsiderados (${D().voided.length})</button></div>` : ''}
   ${st.length ? `<div class="card"><h2>Acertos</h2>${st.map(s => `<div class="row"><span>${fmtDate(s.date)} · ${esc(pname(s.from))} → ${esc(pname(s.to))}</span><span><b>${brl(s.amount)}</b> <button class="danger sm" onclick="ask('Apagar este acerto?').then(ok=>{if(ok){dispatch('delSettle',{id:'${s.id}'})}})">✕</button></span></div>`).join('')}</div>` : ''}`;
 }
 
@@ -763,7 +768,7 @@ function openTx(id, preset){
     <div class="note" id="splitHint"></div>
     <label>Data</label><input id="f_date" type="date" value="${t.date}">
     <div id="dupWarn"></div>
-    <div class="actions">${id ? `<button class="danger" onclick="ask('Apagar este lançamento?').then(ok=>{if(ok){dispatch('delTx',{id:'${id}'});closeSheet()}})">Apagar</button>` : ''}<button id="txSave" onclick="saveTx('${id || ''}')">Salvar</button></div>`);
+    <div class="actions">${id ? `<button class="danger" onclick="voidTx('${id}')">Desconsiderar</button>` : ''}<button id="txSave" onclick="saveTx('${id || ''}')">Salvar</button></div>`);
   refreshMethod(method);
   const hint = () => {
     const amt = parseMoney($('#f_amount').value), ym = ymOf($('#f_date').value || today()), s = shares(val('split'), ym, amt), payer = val('payer');
@@ -2330,16 +2335,34 @@ function restoreNotif(ids){
   lsSet('notifRestored', [...back.map(({ignoredAt, reason, ...x}) => ({...x, kept: true})), ...lsGet('notifRestored').filter(x => !ids.includes(x.id))]);   // kept: não some de novo sozinho
   render();
 }
+async function voidTx(id){
+  if (!(await ask('Desconsiderar este lançamento? Ele sai das contas e do acerto e fica em Extrato → Desconsiderados, de onde dá para voltar.', {ok: 'Desconsiderar'}))) return;
+  dispatch('voidTx', {id, at: Date.now(), by: cfg.me || ''}); closeSheet();
+  toast('Lançamento desconsiderado', {label: 'Desfazer', fn: () => dispatch('unvoidTx', {id})});
+}
+function openVoided(){
+  const list = (D().voided || []).slice().sort((x, y) => (y.voidAt || 0) - (x.voidAt || 0));
+  if (!list.length) return closeSheet();
+  openSheet(`<h3>🚫 Desconsiderados</h3><div class="small mute" style="margin-bottom:8px">Não entram em nenhuma conta nem no acerto. Valem para os dois celulares.</div>
+    ${list.map(t => `<div class="row"><div style="min-width:0;flex:1;user-select:none;-webkit-user-select:none;touch-action:manipulation" onpointerdown="tapHidden('v:${esc(t.id)}', () => { dispatch('delVoided', {id: '${esc(t.id)}'}); toast('Apagado de vez'); openVoided(); })">
+        <div><b>${brl(t.amount)}</b> ${esc(t.desc || catOf(t.category).name)}</div>
+        <div class="small mute">${fmtDate(t.date)} · ${catOf(t.category).icon} ${esc(catOf(t.category).name)} · pago por ${esc(pname(t.payer))}</div>
+        <div class="small mute">desconsiderado${t.voidBy ? ' por ' + esc(pname(t.voidBy)) : ''}${t.voidAt ? ' em ' + fmtWhen(t.voidAt) : ''}</div></div>
+      <button class="sm" onclick="dispatch('unvoidTx',{id:'${esc(t.id)}'});toast('Voltou para as contas');openVoided()">Voltar a considerar</button></div>`).join('')}
+    <div class="actions"><button class="ghost" onclick="closeSheet()">Fechar</button></div>`);
+}
 /* escondido: 20 toques seguidos (sem parar mais de 3 s; conta no toque, então toque rápido não vira zoom) numa ignorada apaga de vez */
 const _ignTaps = {};
-function tapIgnored(id, inSheet){
-  const t = _ignTaps[id] = (Date.now() - (_ignTaps[id]?.at || 0) > 3000 ? {n: 0} : _ignTaps[id]); t.n++; t.at = Date.now();
+function tapHidden(key, fn){
+  const t = _ignTaps[key] = (Date.now() - (_ignTaps[key]?.at || 0) > 3000 ? {n: 0} : _ignTaps[key]); t.n++; t.at = Date.now();
   if (t.n < 20) return;
-  delete _ignTaps[id];
+  delete _ignTaps[key]; fn();
+}
+function tapIgnored(id, inSheet){ tapHidden('i:' + id, () => {
   lsSet('notifIgnored', lsGet('notifIgnored').filter(x => x.id !== id));
   removeNotif(id); toast('Apagada de vez');
   inSheet ? openIgnored() : render();
-}
+}); }
 function openIgnored(){
   const list = ignoredList();
   openSheet(`<h3>Compras ignoradas</h3><div class="small mute" style="margin-bottom:8px">Ficam aqui por 30 dias (só neste celular). Recupere para lançar depois.</div>
