@@ -134,7 +134,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.10-15';
+const APP_VERSION = '2026.12.10-17';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1132,7 +1132,26 @@ const merchantAuto = m => !!m && (m.auto !== undefined ? m.auto : autoDefault())
 const autoLog = () => lsGet('autoLaunched');
 /* Lança sozinho as compras detectadas cujo estabelecimento tem categoria fixa.
    Não lança: Pix recebido, acerto do casal, possível duplicado, estabelecimento sem categoria fixa. */
+/* Pix que você manda para outra conta sua aparece duas vezes (saída num banco, entrada no outro) e não é gasto.
+   Some sozinho: (1) quando o destinatário é você mesmo ou é caixinha/investimento; (2) quando uma saída e uma entrada
+   do mesmo valor chegam de apps diferentes em até 15 minutos. Vão para "Ignoradas", de onde dá para recuperar. */
+function selfTransfers(bg){
+  if (!isAndroidApp || !cfg || cfg.demo) return 0;
+  const items = notifPending().map(it => ({it, p: parseNotif(it.text, it.app)})).filter(x => x.p.amount && !x.p.partner && !x.p.card && !x.it.kept);
+  const drop = new Map();
+  items.filter(x => x.p.self).forEach(x => drop.set(x.it.id, x.it));
+  for (const o of items.filter(x => x.p.dir === 'out' && !drop.has(x.it.id))){
+    const twin = items.find(x => x.p.dir === 'in' && !drop.has(x.it.id) && x.p.amount === o.p.amount && x.it.app !== o.it.app && Math.abs(x.it.time - o.it.time) <= 15 * 60e3);
+    if (twin){ drop.set(o.it.id, o.it); drop.set(twin.it.id, twin.it); }
+  }
+  if (!drop.size) return 0;
+  keepIgnored([...drop.values()].map(it => ({...it, reason: 'self'})));
+  drop.forEach((_, id) => removeNotif(id));
+  if (!bg) toast(`↔️ Transferência entre suas contas ignorada${drop.size > 2 ? 's' : ''}`, {label: 'Ver', fn: () => { tab = 'extrato'; extrMode = 'inbox'; render(); }});
+  return drop.size;
+}
 function autoProcess(bg){
+  selfTransfers(bg);
   if (!isAndroidApp || !cfg || cfg.demo || !autoOn() || typeof Android.claimPending !== 'function') return 0;
   let nat = []; try{ nat = JSON.parse(Android.getPending()); }catch(e){ return 0; }
   const ms = D().merchants || {}, log = autoLog(); let n = 0;
@@ -2169,7 +2188,8 @@ function parseNotif(raw, appName){
   const text = String(raw || '').replace(/\r/g, '').replace(/[ \t]+/g, ' ');
   const out = {};
   const m = text.match(/R\$\s*([\d.]+,\d{2})/i) || text.match(/\b(\d{1,3}(?:\.\d{3})*,\d{2})\b/);
-  if (m) out.amount = parseMoney(m[1]);
+  const m0 = !m && text.match(/R\$\s*(\d{1,3}(?:\.\d{3})+|\d+)(?![\d,])/i);   // sem centavos: "R$ 5.550"
+  if (m) out.amount = parseMoney(m[1]); else if (m0) out.amount = Number(m0[1].replace(/\./g, '')) * 100;
   const inst = text.match(/\b(?:em\s+)?(\d{1,2})\s*x\b/i); if (inst && +inst[1] > 1 && +inst[1] <= 24) out.installments = +inst[1];
   const fin = text.match(/final\s*(?:de\s*)?[:\-]?\s*(\d{4})/i) || text.match(/[*•x]{3,}\s*(\d{4})/i);
   const dt = text.match(/\b(\d{2})\/(\d{2})(?:\/(\d{2,4}))?\b/);
@@ -2209,7 +2229,7 @@ function parseNotif(raw, appName){
   else { out.method = isPix ? 'Pix' : /d[eé]bito/i.test(text) ? 'Débito' : /boleto/i.test(text) ? 'Boleto' : undefined; }
   out.category = guessCat(out.desc);
   // entrada ou saída? e foi com o(a) parceiro(a)?
-  const IN = /\b(recebeu|recebid[oa]s?|recebimento|chegou|entrou|caiu (na|em) sua conta|creditad[oa]|depositad[oa]|transfer[eê]ncia recebida|voc[eê] ganhou)\b/i;
+  const IN = /\b(recebeu|recebid[oa]s?|recebimento|chegou|entrou|caiu (na|em) sua conta|creditad[oa]|depositad[oa]|depositou|dep[oó]sito (realizado|recebido|feito|confirmado)|transfer[eê]ncia recebida|voc[eê] ganhou|j[aá] est[aá] rendendo|j[aá] est[aá] dispon[ií]vel|resgat(e|ou))\b/i;
   const OUT = /\b(enviad[oa]|enviou|voc[eê] pagou|pagamento (realizado|efetuado|aprovado|confirmado)|compra|transferiu|debitad[oa]|sa[ií]da|transfer[eê]ncia (realizada|enviada|efetuada))\b/i;
   out.dir = IN.test(text) && !/\bcompra\b/i.test(text) ? 'in' : 'out';
   const pm = out.dir === 'in'
@@ -2219,6 +2239,10 @@ function parseNotif(raw, appName){
   const other = me === 'a' ? 'b' : 'a', first = norm(pname(other).split(' ')[0]);
   out.partner = !!(first.length >= 3 && (isPix || /transfer/i.test(text)) && norm(out.party || text).includes(first));
   if (out.partner) out.settleFrom = out.dir === 'in' ? other : me;
+  // transferência para você mesmo (outra conta sua, caixinha, investimento): não é gasto nem entrada
+  const meFirst = norm(pname(me).split(' ')[0]), partyFirst = norm(String(out.party || '').split(' ')[0]);
+  out.self = !out.partner && !card && ((meFirst.length >= 3 && partyFirst === meFirst) ||
+    /entre (suas|minhas) contas|para (voc[eê]|sua conta|si) mesm[oa]|mesma titularidade|guardou (na|no|em)|(na|para a|pra) (sua )?(caixinha|cofrinho)|aplica[cç][aã]o (realizada|feita)|investiu/i.test(text));
   if (out.dir === 'in' && !out.partner) out._warn = 'Parece um dinheiro <b>recebido</b>, não um gasto. Confira antes de salvar.';
   if (out.dir === 'in' && out.party && !out.partner) out.desc = out.party;
   Object.keys(out).forEach(k => out[k] === undefined && delete out[k]);
@@ -2303,7 +2327,7 @@ function keepIgnored(items){ lsSet('notifIgnored', [...items.map(x => ({...x, ig
 function restoreNotif(ids){
   const ig = ignoredList(), back = ig.filter(x => ids.includes(x.id));
   lsSet('notifIgnored', ig.filter(x => !ids.includes(x.id)));
-  lsSet('notifRestored', [...back.map(({ignoredAt, ...x}) => x), ...lsGet('notifRestored').filter(x => !ids.includes(x.id))]);
+  lsSet('notifRestored', [...back.map(({ignoredAt, reason, ...x}) => ({...x, kept: true})), ...lsGet('notifRestored').filter(x => !ids.includes(x.id))]);   // kept: não some de novo sozinho
   render();
 }
 function openIgnored(){
@@ -2363,7 +2387,7 @@ function vInbox(){
           ${exists ? `<button class="ghost sm" onclick="undoAuto('${esc(x.txId)}')">Desfazer</button>` : ''}</div>`; }).join('') : '<div class="empty">Nenhuma ainda.</div>'}</div>
     <div class="card"><h2>🗑️ Ignoradas (últimos 30 dias)</h2>
       ${ign.length ? ign.map(it => { const p = parseNotif(it.text, it.app);
-        return `<div class="row"><div style="min-width:0"><div><b>${p.amount ? brl(p.amount) : '?'}</b> ${esc(p.desc || p.party || '')}</div>
+        return `<div class="row"><div style="min-width:0"><div>${it.reason === 'self' ? '<span class="small ok">↔️ entre suas contas</span> ' : ''}<b>${p.amount ? brl(p.amount) : '?'}</b> ${it.reason === 'self' ? (p.dir === 'in' ? 'entrou' : 'saiu') + (p.party ? ' · ' + esc(p.party) : '') : esc(p.desc || p.party || '')}</div>
           <div class="small mute">${esc(it.app)} · ${fmtWhen(it.time)}</div></div>
           <button class="sm" onclick="restoreNotif(['${esc(it.id)}']);toast('Voltou para Aguardando você')">Recuperar</button></div>`; }).join('') : '<div class="empty">Nenhuma ignorada.</div>'}</div>`;
 }
