@@ -127,7 +127,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.10-5';
+const APP_VERSION = '2026.12.10-6';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -325,10 +325,15 @@ function dispatch(t, p){ pending.push({t, p, at: Date.now()}); persist(); recomp
 /* ================= cálculos ================= */
 /* divisão padrão de um gasto novo: a da última compra no mesmo estabelecimento; senão a escolhida em Ajustes (padrão: só quem usa o celular) */
 const defSplitPref = () => localStorage.getItem('defSplit') || 'me';
-function defaultSplit(desc){
+/* categorias "da casa": gasto padrão é proporcional; o resto é pessoal ("só eu") e conta no livre de cada um */
+const DEFAULT_SHARED = ['moradia', 'contas', 'mercado', 'transporte', 'saude', 'seguros', 'mei', 'academia', 'streaming', 'reserva_emerg'];
+const sharedCats = () => (D()?.settings || {}).sharedCats || DEFAULT_SHARED;
+const isShared = cat => !!cat && (sharedCats().includes(cat) || sharedCats().includes(topCat(cat)));
+function defaultSplit(desc, cat){
   const key = desc ? merchantKey(desc) : '';
   const last = key ? D().tx.filter(t => !t.fixedId && merchantKey(t.desc) === key).sort((x, y) => y.date.localeCompare(x.date))[0] : null;
   if (last && typeof last.split === 'string') return last.split;
+  if (cat && isShared(cat)) return 'prop';
   const p = defSplitPref(); return p === 'me' ? (cfg?.me || 'a') : p;
 }
 function incomeFor(person, ym){
@@ -363,8 +368,8 @@ function parts(tx){
 const allParts = () => D().tx.flatMap(parts);
 /* saldo > 0 => B deve para A ; saldo < 0 => A deve para B. Conta só parcelas até o mês atual. */
 function balance(){
-  const now = ymOf(today()); let bal = 0;
-  for (const p of allParts()) if (p.ym <= now){ if (p.tx.payer === 'a') bal += p.b; else bal -= p.a; }
+  const now = ymOf(today()), from = (D().settings || {}).trackFrom || '0000-00'; let bal = 0;   // acerto conta a partir de quando começaram a usar o app
+  for (const p of allParts()) if (p.ym <= now && p.ym >= from){ if (p.tx.payer === 'a') bal += p.b; else bal -= p.a; }
   for (const s of D().settlements) bal += s.from === 'a' ? s.amount : -s.amount;
   return bal;
 }
@@ -414,6 +419,7 @@ function vHome(){
   const all = allParts(), fixAt = ym => d.fixed.filter(f => f.active !== false && f.start <= ym).reduce((s, f) => s + f.amount, 0);
   const next = [1, 2, 3].map(i => { const ym = addMonths(curYm, i); return {ym, inst: all.filter(p => p.ym === ym && p.n > 1).reduce((s, p) => s + p.amount, 0), fix: fixAt(ym)}; });
   return (isAndroidApp ? vUpdateCard() : '') + vAutoCard() + vNotifCard() + (authError ? `<div class="card" style="border-color:var(--bad)"><b class="bad">Não consegui salvar no GitHub</b><div class="small mute">O token pode ter vencido ou sido apagado. Seus lançamentos estão guardados neste aparelho.</div><div class="actions"><button onclick="openToken()">Atualizar token</button></div></div>` : '') + monthNav() + `
+  ${vSimple(curYm)}
   <div class="card"><h2>Acerto entre vocês</h2><div>${balTxt}</div>
     ${bal ? `<div class="actions"><button onclick="openSettle(${Math.abs(bal)}, '${bal > 0 ? 'b' : 'a'}')">Registrar acerto (Pix)</button></div>` : ''}
     <div class="small mute" style="margin-top:6px">Conta tudo até este mês, inclusive parcelas já faturadas.</div></div>
@@ -421,7 +427,12 @@ function vHome(){
   ${vClosingCard()}
   ${vFundDepositCard()}
   ${vBudgetAlert(curYm)}
-  <div class="card"><h2>Resumo do mês</h2>
+  <div class="card" id="fixasCard"><h2>Fixas pendentes (${pend.length})</h2>
+    ${pend.length ? pend.map(f => `<div class="row"><div><div>${catOf(f.category).icon} ${esc(f.desc)}</div><div class="small mute">vence dia ${f.dueDay} · ${brl(f.amount)}</div></div><button class="sm" onclick="openPayFixed('${f.id}')">Paguei</button></div>`).join('')
+      : `<div class="empty">${d.fixed.length ? 'Todas as fixas deste mês estão pagas ✅' : 'Nenhuma despesa fixa cadastrada.'}</div>`}
+  </div>
+  <div class="actions" style="margin:0 0 12px"><button class="ghost" onclick="homeDetail=!homeDetail;localStorage.setItem('homeDetail',homeDetail?'1':'0');render()">${homeDetail ? '▾ Esconder detalhes' : '▸ Ver detalhes: resumo, categorias e próximos meses'}</button></div>
+  ${homeDetail ? (`  <div class="card"><h2>Resumo do mês</h2>
     <div class="grid2">
       <div class="tile"><div class="small mute"><span class="dot a"></span>${esc(pname('a'))}</div><div><b>${brl(ia)}</b> <span class="small mute">${Math.round(ra * 100)}%</span></div>${xa ? `<div class="small ok">inclui +${brl(xa)} extra</div>` : ''}</div>
       <div class="tile"><div class="small mute"><span class="dot b"></span>${esc(pname('b'))}</div><div><b>${brl(ib)}</b> <span class="small mute">${Math.round((1 - ra) * 100)}%</span></div>${xb ? `<div class="small ok">inclui +${brl(xb)} extra</div>` : ''}</div>
@@ -439,11 +450,7 @@ function vHome(){
   ${next.some(n => n.inst) ? `<div class="card"><h2>Já comprometido nos próximos meses</h2>
     ${next.map(n => `<div class="row"><div><div>${monthName(n.ym).split(' ')[0]}</div><div class="small mute">parcelas ${brl(n.inst)} · fixas ${brl(n.fix)}</div></div><b>${brl(n.inst + n.fix)}</b></div>`).join('')}
     <div class="small mute" style="margin-top:6px">Ajuda a decidir antes de uma nova compra parcelada.</div></div>` : ''}
-  <div class="card"><h2>Fixas pendentes (${pend.length})</h2>
-    ${pend.length ? pend.map(f => `<div class="row"><div><div>${catOf(f.category).icon} ${esc(f.desc)}</div><div class="small mute">vence dia ${f.dueDay} · ${brl(f.amount)}</div></div><button class="sm" onclick="openPayFixed('${f.id}')">Paguei</button></div>`).join('')
-      : `<div class="empty">${d.fixed.length ? 'Todas as fixas deste mês estão pagas ✅' : 'Nenhuma despesa fixa cadastrada.'}</div>`}
-  </div>
-  ${vCatCard(curYm)}
+` + vCatCard(curYm)) : ''}
   ${unclassified().length ? `<div class="card"><div class="row" style="padding:0"><span>🏷️ ${unclassified().length} estabelecimento(s) sem categoria</span><button class="sm" onclick="mQ='';openMerchants()">Classificar</button></div></div>` : ''}`;
 }
 
@@ -526,6 +533,12 @@ function vAjustes(){
     <div class="seg">${[['me', 'Só ' + esc(pname(cfg.me || 'a'))], ['prop', 'Proporcional'], ['half', 'Meio a meio']].map(([v, l]) => `<button class="chip ${defSplitPref() === v ? 'on' : ''}" onclick="localStorage.setItem('defSplit','${v}');render()">${l}</button>`).join('')}</div>
     <div class="small mute" style="margin-top:4px">Se o estabelecimento já tiver compras, repete a divisão da última vez.</div>
     <div class="actions"><button onclick="dispatch('people',{a:{name:$('#na').value.trim()||'Pessoa A'},b:{name:$('#nb').value.trim()||'Pessoa B'}});toast('Nomes salvos')">Salvar nomes</button></div></div>
+  <div class="card"><h2>Livre de cada um e categorias da casa</h2>
+    <div class="grid2">${['a', 'b'].map(k => `<div><label><span class="dot ${k}"></span>Livre de ${esc(pname(k))} / mês</label><input inputmode="decimal" placeholder="R$ 0,00" value="${centsToInput(allowance()[k])}" onchange="dispatch('settings',{allowance:{...allowance(),${k}:parseMoney(this.value)}});toast('Salvo')"></div>`).join('')}</div>
+    <div class="small mute" style="margin-top:6px">O livre conta os gastos marcados como "Só ${esc(pname('a'))}" / "Só ${esc(pname('b'))}".</div>
+    <label>Categorias da casa (o gasto já vem como Proporcional)</label>
+    <div class="chips">${tops().map(c => `<button class="chip ${sharedCats().includes(c.id) ? 'on' : ''}" onclick="toggleShared('${c.id}')">${esc(c.icon)} ${esc(c.name)}</button>`).join('')}</div>
+    <div class="small mute" style="margin-top:6px">As outras categorias já vêm como "Só eu" (contam no livre). Dá para mudar em cada lançamento.</div></div>
   <div class="card"><h2>Rendas (salário líquido)</h2>
     <div class="grid2"><div class="tile"><div class="small mute"><span class="dot a"></span>${esc(pname('a'))} hoje</div><b>${brl(incomeFor('a', ym))}</b></div><div class="tile"><div class="small mute"><span class="dot b"></span>${esc(pname('b'))} hoje</div><b>${brl(incomeFor('b', ym))}</b></div></div>
     ${inc.map(i => `<div class="row"><span><span class="dot ${i.person}"></span>${esc(pname(i.person))} a partir de ${i.from.split('-').reverse().join('/')}</span><span>${brl(i.amount)} <button class="danger sm" onclick="ask('Apagar?').then(ok=>{if(ok){dispatch('delIncome',{id:'${i.id}'})}})">✕</button></span></div>`).join('')}
@@ -611,7 +624,7 @@ function pick(el){
   el.parentNode.querySelectorAll('.chip').forEach(c => c.classList.remove('on')); el.classList.add('on');
   const nm = el.parentNode.dataset.name, cs = nm && document.getElementById('cs_' + nm);
   if (cs) cs.innerHTML = subRow(nm, el.dataset.v, '');                       // trocou a categoria: mostra as subcategorias dela
-  el.parentNode.dispatchEvent(new Event('change'));
+  el.parentNode.dispatchEvent(new Event('change', {bubbles: true}));
 }
 
 /* categorias com opção de criar uma nova na hora */
@@ -669,7 +682,7 @@ function refreshMethod(cur){
 
 function openTx(id, preset){
   if (preset) Object.keys(preset).forEach(k => preset[k] === undefined && delete preset[k]);
-  const t = id ? D().tx.find(x => x.id === id) : {date: today(), payer: cfg.me || 'a', split: defaultSplit(preset?.desc), category: 'mercado', method: 'Pix', installments: 1, ...preset};
+  const t = id ? D().tx.find(x => x.id === id) : {date: today(), payer: cfg.me || 'a', split: defaultSplit(preset?.desc, preset?.category || 'mercado'), category: 'mercado', method: 'Pix', installments: 1, ...preset};
   const method = t.card ? 'card:' + t.card : t.method;
   window._txExtra = !id && preset?.fixedId ? {fixedId: preset.fixedId, fixedYm: preset.fixedYm} : {};
   const src = preset?._src;
@@ -699,7 +712,10 @@ function openTx(id, preset){
     $('#splitHint').innerHTML = amt ? `${esc(pname('a'))}: <b>${brl(s.a)}</b> · ${esc(pname('b'))}: <b>${brl(s.b)}</b>` + (s[other] ? ` → ${esc(pname(other))} fica devendo ${brl(s[other])} para ${esc(pname(payer))}` : '') : 'Digite o valor para ver a divisão.';
   };
   $('[data-name=payer]').addEventListener('change', () => { refreshMethod(val('method')); hint(); });
-  $('[data-name=split]').addEventListener('change', hint); $('#f_amount').addEventListener('input', hint); $('#f_date').addEventListener('change', hint);
+  let splitTouched = !!id, progSplit = false;
+  $('[data-name=split]').addEventListener('change', () => { if (!progSplit) splitTouched = true; hint(); });
+  const followCat = () => { if (splitTouched) return; progSplit = true; setChip('split', defaultSplit($('#f_desc').value, val('cat'))); progSplit = false; };
+  $('#sheetBody').addEventListener('change', e => { const n = e.target?.dataset?.name || e.target?.closest?.('[data-name]')?.dataset?.name; if (n === 'cat' || n === 'cat_sub') followCat(); }); $('#f_amount').addEventListener('input', hint); $('#f_date').addEventListener('change', hint);
   if (!id) $('#f_desc').addEventListener('change', () => {          // repete categoria/divisão da última vez com essa descrição
     const q = $('#f_desc').value.trim().toLowerCase(); if (!q) return;
     setChip('cat', guessCat(q));
@@ -901,7 +917,7 @@ function openClosing(ym){
 function vClosingCard(){
   const now = ymOf(today()), prev = addMonths(now, -1);
   if (Number(today().slice(8)) > 10 || localStorage.getItem('closingSeen') === prev || curYm !== now) return '';
-  if (!allParts().some(p => p.ym === prev)) return '';
+  if (!allParts().some(p => p.ym === prev) || prev < ((D().settings || {}).trackFrom || '0000-00')) return '';
   const m = monthStats(prev);
   return `<div class="card" style="border-color:var(--pri)"><div class="row" style="padding:0"><div><b>📊 ${monthName(prev).split(' ')[0]} fechou</b><div class="small mute">${brl(m.tot)} em gastos · veja como foi</div></div><button class="sm" onclick="openClosing('${prev}')">Ver resumo</button></div></div>`;
 }
@@ -1061,7 +1077,7 @@ function autoProcess(bg){
     if (findDup(p.amount, date)) continue;
     if (!Android.claimPending(it.id)) continue;          // outro processo já pegou esta compra
     const last = D().tx.filter(t => merchantKey(t.desc) === key).sort((x, y) => y.date.localeCompare(x.date))[0];
-    const t = {id: uid(), amount: p.amount, desc: p.desc, category: m.category, payer: p.payer || cfg.me || 'a', split: defaultSplit(p.desc), date,
+    const t = {id: uid(), amount: p.amount, desc: p.desc, category: m.category, payer: p.payer || cfg.me || 'a', split: defaultSplit(p.desc, m.category), date,
       method: p.card ? 'Cartão' : (p.method || 'Pix'), card: p.card || null, installments: p.card ? (p.installments || 1) : 1, auto: true};
     dispatch('tx', t); n++;
     log.unshift({txId: t.id, desc: t.desc, amount: t.amount, cat: t.category, at: Date.now(), notif: it});
@@ -1233,7 +1249,7 @@ function doImport(){
   for (const x of list){
     const card = x.fin ? cardId[x.fin] || null : null, owner = card ? (D().cards.find(c => c.id === card) || {}).owner : null;
     dispatch('tx', {id: uid(), amount: x.amt * x.n, desc: x.desc, category: I.cats[x.i], payer: owner || cfg.me || 'a',
-      split: splitMode === 'auto' ? defaultSplit(x.desc) : splitMode, date: x.date, method: card ? 'Cartão' : 'Cartão', card,
+      split: splitMode === 'auto' ? defaultSplit(x.desc, I.cats[x.i]) : splitMode, date: x.date, method: card ? 'Cartão' : 'Cartão', card,
       installments: x.n, startYm: addMonths(I.ym, -(x.k - 1)), imp: x.sig});
   }
   closeSheet(); curYm = I.ym; tab = 'extrato'; extrMode = 'tx'; render(); scrollTo(0, 0);
@@ -1421,6 +1437,52 @@ function vMovesList(){
     <span style="white-space:nowrap"><b>${brl(m.amount)}</b> <button class="danger sm" onclick="ask('Desfazer este remanejamento?').then(ok=>{if(ok){dispatch('delMove',{id:'${m.id}'})}})">✕</button></span></div>`).join('')}`;
 }
 
+
+/* ================= visão simples do mês: Fixas · Casa · Livre · Reserva ================= */
+const allowance = () => (D().settings || {}).allowance || {};
+function livreState(person, ym){
+  const lim = allowance()[person] || 0;
+  const spent = allParts().filter(p => p.ym === ym && !p.tx.fixedId && p.tx.split === person).reduce((a, p) => a + p.amount, 0);
+  return {lim, spent, left: lim - spent, pct: lim ? spent / lim : 0};
+}
+function vSimple(ym){
+  const d = D();
+  // fixas
+  const paid = new Set(d.tx.filter(t => t.fixedId && t.fixedYm === ym).map(t => t.fixedId));
+  const fx = d.fixed.filter(f => f.active !== false && f.start <= ym), fxPend = fx.filter(f => !paid.has(f.id));
+  // casa: gastos divididos (não fixos) × soma dos limites
+  const ps = allParts().filter(p => p.ym === ym && !p.tx.fixedId && (p.tx.split === 'prop' || p.tx.split === 'half'));
+  const casa = ps.reduce((a, p) => a + p.amount, 0), rows = budgetRows(ym).filter(r => r.limit), casaLim = rows.reduce((a, r) => a + r.limit, 0);
+  const cp = casaLim ? casa / casaLim : 0, pace = monthPace(ym);
+  // livre
+  const L = ['a', 'b'].map(k => ({k, ...livreState(k, ym)}));
+  // reserva
+  const fids = fundIds().filter(id => fundsCfg()[id].reserve), rs = fids.map(id => fundState(id, ym));
+  const rDue = rs.reduce((a, st) => a + st.monthly, 0), rDone = rs.reduce((a, st) => a + Math.min(st.depMonth, st.monthly), 0), rBal = rs.reduce((a, st) => a + st.balance, 0);
+  const tile = (onclick, body) => `<div class="tile" style="cursor:pointer" onclick="${onclick}">${body}</div>`;
+  const bar = (pct, cls, mark) => `<div class="bar" style="height:6px;margin-top:6px"><i class="${cls}" style="width:${Math.min(pct, 1) * 100}%"></i>${mark != null ? `<b style="left:${mark * 100}%"></b>` : ''}</div>`;
+  return `<div class="card"><h2>O mês em 4 números</h2><div class="grid2">
+    ${tile("document.getElementById('fixasCard')?.scrollIntoView({behavior:'smooth'})", `<div class="small mute">📌 Contas fixas</div>
+      ${fx.length ? `<div><b>${fx.length - fxPend.length} de ${fx.length}</b> pagas</div><div class="small ${fxPend.length ? 'warn' : 'ok'}">${fxPend.length ? 'faltam ' + brl(fxPend.reduce((a, f) => a + f.amount, 0)) : 'tudo pago ✅'}</div>` : '<div class="small mute">nenhuma cadastrada</div>'}`)}
+    ${tile("homeDetail=true;localStorage.setItem('homeDetail','1');render();setTimeout(()=>document.getElementById('catCard')?.scrollIntoView({behavior:'smooth'}),50)", `<div class="small mute">🏠 Casa (variáveis)</div>
+      <div><b class="${lvl(cp)}">${brl(casa)}</b>${casaLim ? `<span class="small mute"> de ${brl(casaLim)}</span>` : ''}</div>${casaLim ? bar(cp, lvl(cp), pace) : '<div class="small mute">sem limites</div>'}`)}
+    ${tile("openLivre()", `<div class="small mute">🙋 Livre de cada um</div>
+      ${L.map(x => x.lim ? `<div class="small" style="margin-top:4px"><span class="dot ${x.k}"></span>${esc(pname(x.k))}: <b class="${x.left < 0 ? 'bad' : ''}">${x.left < 0 ? 'passou ' + brl(-x.left) : 'restam ' + brl(x.left)}</b></div>${bar(x.pct, x.pct >= 1 ? 'bad' : x.pct >= .8 ? 'warn' : '')}` : `<div class="small mute">${esc(pname(x.k))}: não definido</div>`).join('')}`)}
+    ${tile("tab='reservas';render();scrollTo(0,0)", `<div class="small mute">🛟 Reserva</div>
+      ${rs.length ? `<div><b class="ok">${brl(rBal)}</b></div><div class="small ${rDone >= rDue ? 'ok' : 'warn'}">${rDone >= rDue ? 'guardado este mês ✅' : 'guardar ' + brl(rDue - rDone)}</div>` : '<div class="small mute">sem reserva</div>'}`)}
+  </div></div>`;
+}
+function openLivre(){
+  const ym = curYm, items = k => allParts().filter(p => p.ym === ym && !p.tx.fixedId && p.tx.split === k).sort((x, y) => y.tx.date.localeCompare(x.tx.date));
+  openSheet(`<h3>🙋 Livre de cada um · ${monthName(ym).split(' ')[0].toLowerCase()}</h3>
+    <div class="small mute">Conta tudo que foi lançado como "Só ${esc(pname('a'))}" ou "Só ${esc(pname('b'))}" (menos as contas fixas). Não precisa de categoria.</div>
+    ${['a', 'b'].map(k => { const st = livreState(k, ym), it = items(k);
+      return `<label><span class="dot ${k}"></span>${esc(pname(k))}: ${brl(st.spent)} de ${brl(st.lim)} · <span class="${st.left < 0 ? 'bad' : 'ok'}">${st.left < 0 ? 'passou ' + brl(-st.left) : 'restam ' + brl(st.left)}</span></label>
+        ${it.length ? it.slice(0, 12).map(txRow).join('') : '<div class="small mute">Nada ainda.</div>'}${it.length > 12 ? `<div class="small mute">+ ${it.length - 12} outros no Extrato</div>` : ''}`; }).join('')}
+    <div class="actions"><button class="ghost" onclick="closeSheet();tab='ajustes';render()">Mudar valores</button><button onclick="closeSheet()">Fechar</button></div>`);
+}
+let homeDetail = localStorage.getItem('homeDetail') === '1';
+
 /* ================= limites por categoria ================= */
 let catView = '';
 function catSpendBy(ym){ const m = {}; allParts().filter(p => p.ym === ym).forEach(p => { const k = topCat(p.tx.category), c = m[k] = m[k] || {a: 0, b: 0}; c[p.tx.payer] += p.amount; }); return m; }
@@ -1430,7 +1492,7 @@ function splitLine(by){
   return `<div class="split" style="height:5px;margin:5px 0 2px"><i style="width:${by.a / t * 100}%"></i><i style="width:${by.b / t * 100}%"></i></div>
     <div class="small mute"><span class="dot a"></span>${esc(pname('a'))} ${brl(by.a)} · <span class="dot b"></span>${esc(pname('b'))} ${brl(by.b)}</div>`;
 }
-function catSpend(ym){ const m = {}; allParts().filter(p => p.ym === ym).forEach(p => m[p.tx.category] = (m[p.tx.category] || 0) + p.amount); return m; }
+function catSpend(ym){ const m = {}; allParts().filter(p => p.ym === ym && !p.tx.fixedId).forEach(p => m[p.tx.category] = (m[p.tx.category] || 0) + p.amount); return m; }
 /* linha de uma categoria principal: soma os gastos dela + subcategorias; limite = o dela ou a soma dos das subcategorias */
 function catNode(id, sp, b, ym, adj = {}){
   if (isFund(id)){ const st = fundState(id, ym); const spent = (sp[id] || 0) + subsOf(id).reduce((a, s) => a + (sp[s.id] || 0), 0);
@@ -1492,7 +1554,8 @@ function vBudgetAlert(ym){
     ${neg.map(st => `<div class="row" onclick="goCat('${st.cat}')"><span>${catOf(st.cat).icon} ${esc(catLabel(st.cat))} ♻️</span><span class="small">${fundLine(st)} <button class="sm ghost" onclick="event.stopPropagation();openMove({to:'fund:${st.cat}',amount:${-st.balance}})">Cobrir</button></span></div>`).join('')}
     ${hot.map(r => `<div class="row" onclick="goCat('${r.id}')"><span>${catOf(r.id).icon} ${esc(catLabel(r.id))}</span><span class="${lvl(r.pct)}"><b>${Math.round(r.pct * 100)}%</b> · ${r.pct >= 1 ? 'passou ' + brl(r.spent - r.limit) : 'restam ' + brl(r.limit - r.spent)}${r.pct >= 1 ? ` <button class="sm ghost" onclick="event.stopPropagation();openMove({to:'cat:${r.id}',amount:${r.spent - r.limit},ym:'${ym}'})">Cobrir</button>` : ''}</span></div>`).join('')}</div>`;
 }
-function vCatCard(ym){
+function vCatCard(ym){ return `<div id="catCard">` + vCatCardInner(ym) + `</div>`; }
+function vCatCardInner(ym){
   const rows = budgetRows(ym), pace = monthPace(ym), b = D().budgets || {}, by = catSpendBy(ym);
   const viewSeg = `<div class="seg" style="margin-bottom:8px">${[['', '💑 Casal'], ['a', esc(pname('a'))], ['b', esc(pname('b'))]].map(([v, l]) => `<button class="chip ${catView === v ? 'on' : ''}" onclick="catView='${v}';render()">${l}</button>`).join('')}</div>`;
   if (catView){
@@ -1629,6 +1692,7 @@ async function doReset(scope){
   if (scope === 'all' && isAndroidApp) Android.clearPending();
   fC = ''; fQ = ''; fP = ''; closeSheet(); tab = 'home'; render(); toast(scope === 'all' ? 'Tudo apagado' : 'Movimentações apagadas');
 }
+function toggleShared(id){ const cur = sharedCats(), next = cur.includes(id) ? cur.filter(x => x !== id) : [...cur, id]; dispatch('settings', {sharedCats: next}); }
 function saveCat(id){
   const name = $('#k_name').value.trim(); if (!name) return toast('Dê um nome');
   const cid = id || uid();
@@ -1787,7 +1851,7 @@ async function handleIncoming(){
   if (q.get('parcelas')) p.installments = Math.max(1, +q.get('parcelas') || 1);
   if (!p.amount) return toast('Não veio valor no link');
   if (q.get('auto') === '1' && p.dir !== 'in' && !p.partner){
-    const t = {id: uid(), date: today(), payer: cfg.me || 'a', split: defaultSplit(p.desc), category: 'outros', method: 'Pix', card: null, installments: 1, desc: '', ...p};
+    const t = {id: uid(), date: today(), payer: cfg.me || 'a', split: defaultSplit(p.desc, p.category), category: 'outros', method: 'Pix', card: null, installments: 1, desc: '', ...p};
     delete t._src; delete t._warn; if (!t.card){ t.installments = 1; }
     const dup = findDup(t.amount, t.date);
     if (dup){ p._src = 'link'; openTx(null, p); return toast('Parece já lançado, confira antes de salvar'); }
