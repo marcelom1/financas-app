@@ -68,6 +68,13 @@ input.money{font-size:28px;font-weight:700;text-align:center}
 .chip{background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:99px;padding:7px 12px;font-weight:500;font-size:14px}
 .chip.on{background:var(--pri2);border-color:var(--pri);color:var(--ink)}
 .seg{display:flex;gap:6px}.seg .chip{flex:1;border-radius:10px;text-align:center}
+details.aj>summary{list-style:none;cursor:pointer;display:flex;justify-content:space-between;align-items:center}
+details.aj>summary::-webkit-details-marker{display:none}
+details.aj>summary::after{content:'›';font-size:22px;color:var(--mute);transition:transform .2s}
+details.aj[open]>summary::after{transform:rotate(90deg)}
+details.aj[open]>summary{margin-bottom:6px}
+.grp{border-top:1px solid var(--line);padding-top:10px;margin-top:10px}
+h3.sub{font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute);margin:0 0 6px}
 .actions{display:flex;gap:8px;margin-top:18px}.actions button{flex:1}
 .tx{display:flex;gap:10px;align-items:center;padding:9px 0;cursor:pointer}
 .tx+.tx{border-top:1px solid var(--line)}
@@ -105,8 +112,7 @@ input.money{font-size:28px;font-weight:700;text-align:center}
 <nav id="nav">
   <button data-v="home"><span>🏠</span>Início</button>
   <button data-v="extrato"><span>📋</span>Extrato</button>
-  <button data-v="cartoes"><span>💳</span>Cartões</button>
-  <button data-v="reservas"><span>🐷</span>Reservas</button>
+  <button data-v="planejar"><span>🎯</span>Planejar</button>
   <button data-v="ajustes"><span>⚙️</span>Ajustes</button>
 </nav>
 <div id="sheet" onclick="if(event.target===this)closeSheet()"><div id="sheetBody"></div></div>
@@ -127,7 +133,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.10-12';
+const APP_VERSION = '2026.12.10-13';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -394,46 +400,60 @@ function monthNav(){ return `<div class="month"><button class="iconbtn" onclick=
 function render(){
   if (BG) return;
   if (!cfg) return renderSetup();
+  if (tab === 'reservas'){ tab = 'planejar'; planMode = 'reserva'; }          // nomes antigos das abas
+  if (tab === 'cartoes'){ tab = 'extrato'; extrMode = 'faturas'; }
   try{ pushReminders(); }catch(e){}
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.v === tab));
   try{ const n = notifPending().length, eb = document.querySelector('nav [data-v=extrato] span');
     eb.innerHTML = '📋' + (n ? `<i style="position:absolute;top:-4px;right:-14px;background:var(--bad);color:#fff;font-style:normal;font-size:10px;font-weight:700;border-radius:9px;padding:1px 5px">${n}</i>` : ''); }catch(e){}
   $('#fab').style.display = tab === 'ajustes' ? 'none' : '';
-  $('#app').innerHTML = ({home:vHome, extrato:vExtrato, cartoes:vCartoes, reservas:vReservas, ajustes:vAjustes})[tab]();
+  const q = $('#aiQ')?.value;                                                 // não perde a pergunta que está sendo digitada
+  $('#app').innerHTML = ({home:vHome, extrato:vExtrato, planejar:vPlanejar, ajustes:vAjustes})[tab]();
+  if (tab === 'planejar' && planMode === 'ia'){ if (q && $('#aiQ')) $('#aiQ').value = q; drawChat(true); }
 }
 
 function vHome(){
-  const d = D(), ps = allParts().filter(p => p.ym === curYm);
-  const tot = ps.reduce((s, p) => s + p.amount, 0), sa = ps.reduce((s, p) => s + p.a, 0), sb = ps.reduce((s, p) => s + p.b, 0);
-  const ia = totalIncome('a', curYm), ib = totalIncome('b', curYm), ra = ratioA(curYm), xa = extrasFor('a', curYm), xb = extrasFor('b', curYm);
+  const d = D(), now = ymOf(today()), isNow = curYm === now, day = Number(today().slice(8));
   const bal = balance();
-  const balTxt = bal === 0 ? '<span class="ok">Tudo certo, ninguém deve nada 🎉</span>'
-    : `<b class="${bal > 0 ? 'b' : 'a'}">${esc(pname(bal > 0 ? 'b' : 'a'))}</b> deve <b>${brl(Math.abs(bal))}</b> para <b class="${bal > 0 ? 'a' : 'b'}">${esc(pname(bal > 0 ? 'a' : 'b'))}</b>`;
   const paidFixed = new Set(d.tx.filter(t => t.fixedId && t.fixedYm === curYm).map(t => t.fixedId));
   const pend = d.fixed.filter(f => f.active !== false && f.start <= curYm && !paidFixed.has(f.id)).sort((x, y) => x.dueDay - y.dueDay);
-  const byCat = {}; ps.forEach(p => byCat[p.tx.category] = (byCat[p.tx.category] || 0) + p.amount);
-  const cats = Object.entries(byCat).sort((x, y) => y[1] - x[1]); const max = cats[0]?.[1] || 1;
+  // no mês atual mostra só o que vence nos próximos 7 dias (ou já venceu); o resto fica recolhido
+  const soon = isNow && !fixAll ? pend.filter(f => f.dueDay <= day + 7) : pend, later = pend.length - soon.length;
   const noIncome = !d.incomes.length;
-  const paidA = ps.filter(p => p.tx.payer === 'a').reduce((s, p) => s + p.amount, 0), paidB = tot - paidA;
-  const saved = d.savings.filter(x => ymOf(x.date) === curYm).reduce((s, x) => s + x.amount, 0);
-  const all = allParts(), fixAt = ym => d.fixed.filter(f => f.active !== false && f.start <= ym).reduce((s, f) => s + f.amount, 0);
-  const next = [1, 2, 3].map(i => { const ym = addMonths(curYm, i); return {ym, inst: all.filter(p => p.ym === ym && p.n > 1).reduce((s, p) => s + p.amount, 0), fix: fixAt(ym)}; });
   return (isAndroidApp ? vUpdateCard() : '') + vAutoCard() + vNotifCard() + (authError ? `<div class="card" style="border-color:var(--bad)"><b class="bad">Não consegui salvar no GitHub</b><div class="small mute">O token pode ter vencido ou sido apagado. Seus lançamentos estão guardados neste aparelho.</div><div class="actions"><button onclick="openToken()">Atualizar token</button></div></div>` : '') + monthNav() + `
-  ${vSimple(curYm)}
-  ${curYm === ymOf(today()) ? vForecastCard(curYm) : ''}
-  <div class="card"><h2>Acerto entre vocês</h2><div>${balTxt}</div>
-    ${bal ? `<div class="actions"><button onclick="openSettle(${Math.abs(bal)}, '${bal > 0 ? 'b' : 'a'}')">Registrar acerto (Pix)</button></div>` : ''}
-    <div class="small mute" style="margin-top:6px">Conta tudo até este mês, inclusive parcelas já faturadas.</div></div>
-  ${noIncome ? `<div class="card"><h2>Comece aqui</h2>Cadastre o salário de vocês em <b>Ajustes → Rendas</b> para a divisão proporcional funcionar.<div class="actions"><button onclick="tab='ajustes';render()">Ir para Ajustes</button></div></div>` : ''}
+  ${noIncome ? `<div class="card"><h2>Comece aqui</h2>Cadastre o salário de vocês em <b>Ajustes → Pessoas e renda</b> para a divisão proporcional funcionar.<div class="actions"><button onclick="goAjustes('pessoas')">Ir para Ajustes</button></div></div>` : ''}
   ${vClosingCard()}
+  ${vSimple(curYm)}
   ${vFundDepositCard()}
-  ${vBudgetAlert(curYm)}
-  <div class="card" id="fixasCard"><h2>Fixas pendentes (${pend.length})</h2>
-    ${pend.length ? pend.map(f => `<div class="row"><div><div>${catOf(f.category).icon} ${esc(f.desc)}</div><div class="small mute">vence dia ${f.dueDay} · ${brl(f.amount)}</div></div><button class="sm" onclick="openPayFixed('${f.id}')">Paguei</button></div>`).join('')
-      : `<div class="empty">${d.fixed.length ? 'Todas as fixas deste mês estão pagas ✅' : 'Nenhuma despesa fixa cadastrada.'}</div>`}
-  </div>
-  <div class="actions" style="margin:0 0 12px"><button class="ghost" onclick="homeDetail=!homeDetail;localStorage.setItem('homeDetail',homeDetail?'1':'0');render()">${homeDetail ? '▾ Esconder detalhes' : '▸ Ver detalhes: resumo, categorias e próximos meses'}</button></div>
-  ${homeDetail ? (`  <div class="card"><h2>Resumo do mês</h2>
+  ${vBudgetAlert(curYm, true)}
+  ${pend.length || !isNow ? `<div class="card" id="fixasCard"><h2>${isNow && !fixAll ? 'Contas a pagar' : 'Fixas pendentes'} (${pend.length})</h2>
+    ${soon.length ? soon.map(f => `<div class="row"><div><div>${catOf(f.category).icon} ${esc(f.desc)}</div><div class="small ${isNow && f.dueDay < day ? 'bad' : isNow && f.dueDay <= day + 1 ? 'warn' : 'mute'}">${isNow && f.dueDay < day ? 'venceu dia ' : 'vence dia '}${f.dueDay} · ${brl(f.amount)}</div></div><button class="sm" onclick="openPayFixed('${f.id}')">Paguei</button></div>`).join('')
+      : `<div class="small mute">${pend.length ? 'Nada vence nos próximos 7 dias.' : d.fixed.length ? 'Todas as fixas deste mês estão pagas ✅' : 'Nenhuma despesa fixa cadastrada.'}</div>`}
+    ${later ? `<div class="actions"><button class="ghost sm" onclick="fixAll=true;render()">+ ${later} mais adiante no mês</button></div>` : isNow && fixAll ? `<div class="actions"><button class="ghost sm" onclick="fixAll=false;render()">Mostrar só as próximas</button></div>` : ''}
+  </div>` : ''}
+  <div class="card"><div class="row" style="padding:0"><div><div class="small mute">⚖️ Acerto entre vocês</div>
+    <div>${bal === 0 ? '<span class="ok">Ninguém deve nada 🎉</span>' : `<b class="${bal > 0 ? 'b' : 'a'}">${esc(pname(bal > 0 ? 'b' : 'a'))}</b> deve <b>${brl(Math.abs(bal))}</b> para ${esc(pname(bal > 0 ? 'a' : 'b'))}`}</div></div>
+    ${bal ? `<button class="sm" onclick="openSettle(${Math.abs(bal)}, '${bal > 0 ? 'b' : 'a'}')">Acertar</button>` : ''}</div></div>
+  ${unclassified().length ? `<div class="card"><div class="row" style="padding:0"><span>🏷️ ${unclassified().length} estabelecimento(s) sem categoria</span><button class="sm" onclick="mQ='';openMerchants()">Classificar</button></div></div>` : ''}
+  <div class="actions" style="margin:0 0 12px"><button class="ghost" onclick="tab='planejar';planMode='mes';render();scrollTo(0,0)">🎯 Categorias, previsão e resumo do mês ›</button></div>`;
+}
+let fixAll = false;
+
+/* ================= Planejar: mês · reservas · IA ================= */
+let planMode = 'mes';
+function vPlanejar(){
+  const tabs = `<div class="seg" style="margin-bottom:12px">${[['mes', '📊 Mês'], ['reserva', '🛟 Reservas'], ['ia', '🤖 IA']].map(([v, l]) => `<button class="chip ${planMode === v ? 'on' : ''}" onclick="planMode='${v}';render();scrollTo(0,0)">${l}</button>`).join('')}</div>`;
+  if (planMode === 'reserva') return tabs + vReservas();
+  if (planMode === 'ia') return tabs + `<div class="card">${analysisBody()}</div>`;
+  return tabs + monthNav() + (curYm === ymOf(today()) ? vForecastCard(curYm) : '') + vCatCard(curYm) + vMonthSummary(curYm) + vCommitted(curYm);
+}
+function vMonthSummary(ym){
+  const ps = allParts().filter(p => p.ym === ym);
+  const tot = ps.reduce((s, p) => s + p.amount, 0), sa = ps.reduce((s, p) => s + p.a, 0), sb = ps.reduce((s, p) => s + p.b, 0);
+  const ia = totalIncome('a', ym), ib = totalIncome('b', ym), ra = ratioA(ym), xa = extrasFor('a', ym), xb = extrasFor('b', ym);
+  const paidA = ps.filter(p => p.tx.payer === 'a').reduce((s, p) => s + p.amount, 0), paidB = tot - paidA;
+  const saved = D().savings.filter(x => ymOf(x.date) === ym).reduce((s, x) => s + x.amount, 0);
+  return `<div class="card"><h2>Resumo do mês</h2>
     <div class="grid2">
       <div class="tile"><div class="small mute"><span class="dot a"></span>${esc(pname('a'))}</div><div><b>${brl(ia)}</b> <span class="small mute">${Math.round(ra * 100)}%</span></div>${xa ? `<div class="small ok">inclui +${brl(xa)} extra</div>` : ''}</div>
       <div class="tile"><div class="small mute"><span class="dot b"></span>${esc(pname('b'))}</div><div><b>${brl(ib)}</b> <span class="small mute">${Math.round((1 - ra) * 100)}%</span></div>${xb ? `<div class="small ok">inclui +${brl(xb)} extra</div>` : ''}</div>
@@ -446,13 +466,15 @@ function vHome(){
     <div class="row"><span>Sobra ${esc(pname('a'))}</span><b class="${ia - sa < 0 ? 'bad' : 'ok'}">${brl(ia - sa)}</b></div>
     <div class="row"><span>Sobra ${esc(pname('b'))}</span><b class="${ib - sb < 0 ? 'bad' : 'ok'}">${brl(ib - sb)}</b></div>
     ${saved ? `<div class="row"><span>🐷 Guardado no mês</span><b class="ok">${brl(saved)}</b></div>` : ''}
-    <div class="actions"><button class="ghost" onclick="openClosing(curYm)">📊 ${curYm < ymOf(today()) ? 'Ver fechamento do mês' : 'Resumo detalhado do mês'}</button></div>
-  </div>
-  ${next.some(n => n.inst) ? `<div class="card"><h2>Já comprometido nos próximos meses</h2>
+    <div class="actions"><button class="ghost" onclick="openClosing(curYm)">📊 ${ym < ymOf(today()) ? 'Ver fechamento do mês' : 'Resumo detalhado do mês'}</button></div></div>`;
+}
+function vCommitted(ym){
+  const d = D(), all = allParts(), fixAt = m => d.fixed.filter(f => f.active !== false && f.start <= m).reduce((s, f) => s + f.amount, 0);
+  const next = [1, 2, 3].map(i => { const m = addMonths(ym, i); return {ym: m, inst: all.filter(p => p.ym === m && p.n > 1).reduce((s, p) => s + p.amount, 0), fix: fixAt(m)}; });
+  if (!next.some(n => n.inst)) return '';
+  return `<div class="card"><h2>Já comprometido nos próximos meses</h2>
     ${next.map(n => `<div class="row"><div><div>${monthName(n.ym).split(' ')[0]}</div><div class="small mute">parcelas ${brl(n.inst)} · fixas ${brl(n.fix)}</div></div><b>${brl(n.inst + n.fix)}</b></div>`).join('')}
-    <div class="small mute" style="margin-top:6px">Ajuda a decidir antes de uma nova compra parcelada.</div></div>` : ''}
-` + vCatCard(curYm)) : ''}
-  ${unclassified().length ? `<div class="card"><div class="row" style="padding:0"><span>🏷️ ${unclassified().length} estabelecimento(s) sem categoria</span><button class="sm" onclick="mQ='';openMerchants()">Classificar</button></div></div>` : ''}`;
+    <div class="small mute" style="margin-top:6px">Ajuda a decidir antes de uma nova compra parcelada.</div></div>`;
 }
 
 function txRow(p){
@@ -476,10 +498,11 @@ function setFP(v){ fP = v; render(); }
 let extrMode = 'tx';
 function vExtrato(){
   const nPend = notifPending().length;
-  const tabs = `<div class="seg" style="margin-bottom:12px"><button class="chip ${extrMode === 'tx' ? 'on' : ''}" onclick="extrMode='tx';render()">📋 Lançamentos</button><button class="chip ${extrMode === 'inbox' ? 'on' : ''}" onclick="extrMode='inbox';render()">📥 Detectadas${nPend ? ` (${nPend})` : ''}</button></div>`;
+  const tabs = `<div class="seg" style="margin-bottom:12px">${[['tx', '📋 Lançamentos'], ['faturas', '💳 Faturas'], ['inbox', '📥 Detectadas' + (nPend ? ` (${nPend})` : '')]].map(([v, l]) => `<button class="chip ${extrMode === v ? 'on' : ''}" onclick="extrMode='${v}';render();scrollTo(0,0)">${l}</button>`).join('')}</div>`;
   if (extrMode === 'inbox') return tabs + vInbox();
+  if (extrMode === 'faturas') return tabs + vCartoes();
   const st = D().settlements.filter(s => ymOf(s.date) === curYm);
-  return tabs + monthNav() + `<div class="card"><div class="row" style="padding:0 0 8px"><h2 style="margin:0">Lançamentos</h2><span><button class="ghost sm" onclick="openAI()">🤖 IA</button> <button class="ghost sm" onclick="pickImport()">📄 Fatura</button></span></div>
+  return tabs + monthNav() + `<div class="card"><div class="row" style="padding:0 0 8px"><h2 style="margin:0">Lançamentos</h2></div>
     <input id="fq" placeholder="🔎 Buscar descrição ou categoria" value="${esc(fQ)}" oninput="fQ=this.value;$('#txList').innerHTML=txList()" style="margin-bottom:8px">
     <div class="seg" style="margin-bottom:8px">${[['', 'Todos'], ['a', esc(pname('a'))], ['b', esc(pname('b'))]].map(([v, l]) => `<button class="chip ${fP === v ? 'on' : ''}" onclick="setFP('${v}')">${l}</button>`).join('')}</div>
     <select onchange="fC=this.value;render()" style="margin-bottom:8px">${catOptions(fC, 'Todas as categorias')}</select>
@@ -500,13 +523,14 @@ function vCartoes(){
       <div class="row"><span>Fatura que vence dia ${c.dueDay}</span><span class="big">${brl(tot)}</span></div>
       <div class="small mute">Fecha dia ${c.closingDay} · parcelas futuras: ${brl(fut)}</div>
       ${ps.length ? '<div style="margin-top:8px">' + ps.sort((x, y) => y.tx.date.localeCompare(x.tx.date)).map(txRow).join('') + '</div>' : ''}</div>`;
-  }).join('') + `<div class="actions" style="margin-bottom:12px"><button class="ghost" onclick="openCard()">+ Adicionar cartão</button></div>`;
+  }).join('') + `<div class="actions" style="margin-bottom:12px"><button class="ghost" onclick="pickImport()">📄 Importar fatura (CSV)</button><button class="ghost" onclick="openCard()">+ Cartão</button></div>`;
 }
 
+let movAll = false;
 function vReservas(){
   const s = D().savings, tot = k => s.filter(x => x.owner === k && !x.fund).reduce((a, x) => a + x.amount, 0);
   const fundTot = fundIds().map(id => fundState(id)).filter(st => st.reserve).reduce((a, st) => a + Math.max(0, st.balance), 0);
-  const list = s.slice().sort((x, y) => y.date.localeCompare(x.date));
+  const all = s.slice().sort((x, y) => y.date.localeCompare(x.date)), list = movAll ? all : all.slice(0, 5);
   return `<div class="card"><h2>Quanto cada um tem guardado</h2>
     <div class="grid3"><div class="tile"><div class="small mute"><span class="dot a"></span>${esc(pname('a'))}</div><b>${brl(tot('a'))}</b></div>
     <div class="tile"><div class="small mute"><span class="dot b"></span>${esc(pname('b'))}</div><b>${brl(tot('b'))}</b></div>
@@ -516,17 +540,22 @@ function vReservas(){
     <div class="actions"><button onclick="openSaving(1)">Guardar</button><button class="ghost" onclick="openSaving(-1)">Retirar</button></div></div>
   ${vGoalCard()}
   ${vFundsReserveCard()}
-  <div class="card"><h2>Movimentações</h2>${list.length ? list.map(x => `<div class="row"><div><div>${esc(x.note || (x.amount > 0 ? 'Depósito' : 'Retirada'))}</div><div class="small mute">${fmtDate(x.date)}/${x.date.slice(2, 4)} · ${x.fund ? '🐷 caixinha' : x.owner === 'joint' ? 'Casal' : esc(pname(x.owner))}</div></div><span><b class="${x.amount < 0 ? 'bad' : 'ok'}">${brl(x.amount)}</b> <button class="danger sm" onclick="ask('Apagar?').then(ok=>{if(ok){dispatch('delSaving',{id:'${x.id}'})}})">✕</button></span></div>`).join('') : '<div class="empty">Nada guardado ainda.</div>'}</div>`;
+  <div class="card"><h2>Movimentações</h2>${list.length ? list.map(x => `<div class="row"><div><div>${esc(x.note || (x.amount > 0 ? 'Depósito' : 'Retirada'))}</div><div class="small mute">${fmtDate(x.date)}/${x.date.slice(2, 4)} · ${x.fund ? '🐷 caixinha' : x.owner === 'joint' ? 'Casal' : esc(pname(x.owner))}</div></div><span><b class="${x.amount < 0 ? 'bad' : 'ok'}">${brl(x.amount)}</b> <button class="danger sm" onclick="ask('Apagar?').then(ok=>{if(ok){dispatch('delSaving',{id:'${x.id}'})}})">✕</button></span></div>`).join('') : '<div class="empty">Nada guardado ainda.</div>'}
+    ${all.length > 5 ? `<div class="actions"><button class="ghost sm" onclick="movAll=!movAll;render()">${movAll ? 'Mostrar só as últimas' : `Ver todas (${all.length})`}</button></div>` : ''}</div>`;
 }
 
+const ajOpen = new Set();
+function ajTog(k, open){ open ? ajOpen.add(k) : ajOpen.delete(k); }
+function goAjustes(k, el){ ajOpen.add(k); tab = 'ajustes'; closeSheet(); render(); setTimeout(() => (el && document.getElementById(el) || document.getElementById('aj_' + k))?.scrollIntoView({behavior: 'smooth'}), 60); }
+function grp(k, title, sub, body, warn){
+  return `<details class="card aj" id="aj_${k}" ${ajOpen.has(k) || warn ? 'open' : ''}><summary onclick="ajTog('${k}',!this.parentNode.open)"><div><b>${title}</b>${warn ? ' <span class="bad">●</span>' : ''}<div class="small mute">${sub}</div></div></summary>${body}</details>`;
+}
 function vAjustes(){
   const d = D(), ym = ymOf(today());
   const inc = d.incomes.slice().sort((x, y) => y.from.localeCompare(x.from));
   const th = localStorage.getItem('theme') || 'dark';
-  return vAndroidCard() + `<div class="card"><h2>Aparência</h2>
-    <div class="seg">${[['dark','🌙 Escuro'],['light','☀️ Claro'],['auto','📱 Do celular']].map(([v, l]) => `<button class="chip ${th === v ? 'on' : ''}" onclick="setTheme('${v}')">${l}</button>`).join('')}</div></div>
-  ${vSecurityCard()}
-  <div class="card"><h2>Pessoas</h2>
+  const andWarn = isAndroidApp && (!Android.hasNotifAccess() || !cfg.me);
+  return grp('pessoas', '👥 Pessoas e renda', `${esc(pname('a'))} e ${esc(pname('b'))} · salários · livre de cada um`, `<div class="grp"><h3 class="sub">Pessoas</h3>
     <label>Nome da pessoa A</label><input id="na" value="${esc(d.people.a.name)}">
     <label>Nome da pessoa B</label><input id="nb" value="${esc(d.people.b.name)}">
     <label id="meSel">Quem está usando este celular?</label>
@@ -534,50 +563,49 @@ function vAjustes(){
     <label>"De quem é esse gasto?" já vem marcado como</label>
     <div class="seg">${[['me', 'Só ' + esc(pname(cfg.me || 'a'))], ['prop', 'Proporcional'], ['half', 'Meio a meio']].map(([v, l]) => `<button class="chip ${defSplitPref() === v ? 'on' : ''}" onclick="localStorage.setItem('defSplit','${v}');render()">${l}</button>`).join('')}</div>
     <div class="small mute" style="margin-top:4px">Se o estabelecimento já tiver compras, repete a divisão da última vez.</div>
-    <div class="actions"><button onclick="dispatch('people',{a:{name:$('#na').value.trim()||'Pessoa A'},b:{name:$('#nb').value.trim()||'Pessoa B'}});toast('Nomes salvos')">Salvar nomes</button></div></div>
-  <div class="card"><h2>🤖 IA: organizar prints e análise (opcional)</h2>
-    <div class="small mute">Sem chave: use "Organizar com IA" → copiar instruções → ChatGPT/Gemini → colar resposta. Com uma chave grátis do Gemini fica automático.</div>
-    <label>Chave do Gemini (Google AI Studio)</label>
-    <input type="password" autocomplete="off" placeholder="AIza..." value="${esc(localStorage.getItem('geminiKey') || '')}" onchange="this.value.trim()?localStorage.setItem('geminiKey',this.value.trim()):localStorage.removeItem('geminiKey');toast(this.value.trim()?'Chave salva neste aparelho':'Chave removida')">
-    <div class="small mute" style="margin-top:6px">Crie em <b>aistudio.google.com</b> → "Get API key". Fica salva só neste celular. No plano grátis o Google pode usar o conteúdo enviado para melhorar os serviços dele.</div>
-    <div class="actions"><button class="ghost sm" onclick="openAI()">Organizar prints</button><button class="ghost sm" onclick="openAnalysis()">Análise</button></div></div>
-  <div class="card"><h2>Livre de cada um e categorias da casa</h2>
-    <div class="grid2">${['a', 'b'].map(k => `<div><label><span class="dot ${k}"></span>Livre de ${esc(pname(k))} / mês</label><input inputmode="decimal" placeholder="R$ 0,00" value="${centsToInput(allowance()[k])}" onchange="dispatch('settings',{allowance:{...allowance(),${k}:parseMoney(this.value)}});toast('Salvo')"></div>`).join('')}</div>
-    <div class="small mute" style="margin-top:6px">O livre conta os gastos marcados como "Só ${esc(pname('a'))}" / "Só ${esc(pname('b'))}".</div>
-    <label>Categorias da casa (o gasto já vem como Proporcional)</label>
-    <div class="chips">${tops().map(c => `<button class="chip ${sharedCats().includes(c.id) ? 'on' : ''}" onclick="toggleShared('${c.id}')">${esc(c.icon)} ${esc(c.name)}</button>`).join('')}</div>
-    <div class="small mute" style="margin-top:6px">As outras categorias já vêm como "Só eu" (contam no livre). Dá para mudar em cada lançamento.</div></div>
-  <div class="card"><h2>Rendas (salário líquido)</h2>
+    <div class="actions"><button onclick="dispatch('people',{a:{name:$('#na').value.trim()||'Pessoa A'},b:{name:$('#nb').value.trim()||'Pessoa B'}});toast('Nomes salvos')">Salvar nomes</button></div></div><div class="grp"><h3 class="sub">Rendas (salário líquido)</h3>
     <div class="grid2"><div class="tile"><div class="small mute"><span class="dot a"></span>${esc(pname('a'))} hoje</div><b>${brl(incomeFor('a', ym))}</b></div><div class="tile"><div class="small mute"><span class="dot b"></span>${esc(pname('b'))} hoje</div><b>${brl(incomeFor('b', ym))}</b></div></div>
     ${inc.map(i => `<div class="row"><span><span class="dot ${i.person}"></span>${esc(pname(i.person))} a partir de ${i.from.split('-').reverse().join('/')}</span><span>${brl(i.amount)} <button class="danger sm" onclick="ask('Apagar?').then(ok=>{if(ok){dispatch('delIncome',{id:'${i.id}'})}})">✕</button></span></div>`).join('')}
     <div class="actions"><button onclick="openIncome()">Registrar salário / aumento</button></div>
     <label style="display:flex;gap:8px;align-items:center;font-size:14px;color:var(--ink);font-weight:500;margin-top:14px"><input type="checkbox" style="width:auto" ${extrasInRatio() ? 'checked' : ''} onchange="dispatch('settings',{extrasInRatio:this.checked})"> Entradas extras contam na divisão proporcional do mês</label>
-    <div class="note">A divisão "proporcional" usa o salário de cada um no mês do gasto. Quando alguém tiver aumento, é só registrar o novo valor a partir do mês certo, e o histórico continua igual.</div></div>
-  <div class="card"><h2>Despesas fixas</h2>
+    <div class="note">A divisão "proporcional" usa o salário de cada um no mês do gasto. Quando alguém tiver aumento, é só registrar o novo valor a partir do mês certo, e o histórico continua igual.</div></div><div class="grp"><h3 class="sub">Livre de cada um e categorias da casa</h3>
+    <div class="grid2">${['a', 'b'].map(k => `<div><label><span class="dot ${k}"></span>Livre de ${esc(pname(k))} / mês</label><input inputmode="decimal" placeholder="R$ 0,00" value="${centsToInput(allowance()[k])}" onchange="dispatch('settings',{allowance:{...allowance(),${k}:parseMoney(this.value)}});toast('Salvo')"></div>`).join('')}</div>
+    <div class="small mute" style="margin-top:6px">O livre conta os gastos marcados como "Só ${esc(pname('a'))}" / "Só ${esc(pname('b'))}".</div>
+    <label>Categorias da casa (o gasto já vem como Proporcional)</label>
+    <div class="chips">${tops().map(c => `<button class="chip ${sharedCats().includes(c.id) ? 'on' : ''}" onclick="toggleShared('${c.id}')">${esc(c.icon)} ${esc(c.name)}</button>`).join('')}</div>
+    <div class="small mute" style="margin-top:6px">As outras categorias já vêm como "Só eu" (contam no livre). Dá para mudar em cada lançamento.</div></div>`, !cfg.me || !d.incomes.length)
+  + grp('fixas', '📌 Contas fixas', `${d.fixed.filter(f => f.active !== false).length} conta(s) · ${brl(d.fixed.filter(f => f.active !== false).reduce((a, f) => a + f.amount, 0))}/mês`, `<div class="grp"><h3 class="sub">Despesas fixas</h3>
     ${d.fixed.map(f => `<div class="tx" onclick="openFixed('${f.id}')"><div class="em">${catOf(f.category).icon}</div><div class="mid"><div>${esc(f.desc)}${f.active === false ? ' <span class="small mute">(pausada)</span>' : ''}</div><div class="small mute">dia ${f.dueDay} · ${{prop:'proporcional', half:'meio a meio', a:'só ' + pname('a'), b:'só ' + pname('b')}[f.split]}</div></div><b>${brl(f.amount)}</b></div>`).join('') || '<div class="empty">Aluguel, internet, streaming…</div>'}
-    <div class="actions"><button onclick="openFixed()">+ Despesa fixa</button></div></div>
-  <div class="card"><div class="row" style="padding:0 0 8px"><h2 style="margin:0">Cartões</h2><button class="ghost sm" onclick="pickImport()">📄 Importar fatura</button></div>
-    ${d.cards.map(c => `<div class="row" onclick="openCard('${c.id}')"><span><span class="dot ${c.owner}"></span>${esc(c.name)}</span><span class="small mute">fecha ${c.closingDay} · vence ${c.dueDay} ›</span></div>`).join('') || '<div class="empty">Nenhum cartão.</div>'}
-    <div class="actions"><button onclick="openCard()">+ Cartão</button></div></div>
-  <div class="card"><h2>Estabelecimentos</h2>
-    <div>${merchantList().length} empresa(s) conhecida(s)${unclassified().length ? ` · <span class="warn">${unclassified().length} sem categoria</span>` : ''}</div>
-    <div class="actions"><button class="ghost" onclick="openMerchants()">Ver e classificar</button></div></div>
-  <div class="card"><h2>Categorias e limites</h2>
+    <div class="actions"><button onclick="openFixed()">+ Despesa fixa</button></div></div>`)
+  + grp('cats', '🏷️ Categorias, limites e estabelecimentos', `${tops().length} categorias${unclassified().length ? ` · ${unclassified().length} loja(s) sem categoria` : ''}`, `<div class="grp"><h3 class="sub">Categorias e limites</h3>
     ${tops().map(c => { const b = d.budgets || {}, sum = subsOf(c.id).reduce((a, s) => a + (b[s.id] || 0), 0);
       return `<div class="row" onclick="openCat('${c.id}')"><span>${esc(c.icon)} ${esc(c.name)}</span><span class="small mute">${b[c.id] ? 'limite ' + brl(b[c.id]) : sum ? 'soma ' + brl(sum) : 'sem limite'} ›</span></div>` +
         subsOf(c.id).map(sc => `<div class="row" style="padding-left:22px" onclick="openCat('${sc.id}')"><span class="small">↳ ${esc(sc.icon)} ${esc(sc.name)}</span><span class="small mute">${b[sc.id] ? brl(b[sc.id]) : 'sem limite'} ›</span></div>`).join(''); }).join('')}
-    <div class="actions"><button class="ghost" onclick="openCat()">+ Categoria</button><button class="ghost" onclick="openBudgets()">Editar limites</button></div></div>
-  <div class="card" style="border-color:var(--bad)"><h2>Apagar dados</h2>
-    <div class="small mute">Para limpar os testes ou começar do zero. Vale para os dois celulares.</div>
-    <div class="actions"><button class="danger" onclick="openReset('mov')">Apagar movimentações</button></div>
-    <div class="actions"><button class="danger" onclick="openReset('all')">Apagar tudo</button></div></div>
-  <div class="card"><h2>Conexão</h2>
+    <div class="actions"><button class="ghost" onclick="openCat()">+ Categoria</button><button class="ghost" onclick="openBudgets()">Editar limites</button></div></div><div class="grp"><h3 class="sub">Estabelecimentos</h3>
+    <div>${merchantList().length} empresa(s) conhecida(s)${unclassified().length ? ` · <span class="warn">${unclassified().length} sem categoria</span>` : ''}</div>
+    <div class="actions"><button class="ghost" onclick="openMerchants()">Ver e classificar</button></div></div>`)
+  + grp('cartoes', '💳 Cartões', d.cards.map(c => esc(c.name)).join(' · ') || 'nenhum cartão', `<div class="grp"><div class="row" style="padding:0 0 8px"><h3 class="sub" style="margin:0">Cartões</h3><button class="ghost sm" onclick="pickImport()">📄 Importar fatura</button></div>
+    ${d.cards.map(c => `<div class="row" onclick="openCard('${c.id}')"><span><span class="dot ${c.owner}"></span>${esc(c.name)}</span><span class="small mute">fecha ${c.closingDay} · vence ${c.dueDay} ›</span></div>`).join('') || '<div class="empty">Nenhum cartão.</div>'}
+    <div class="actions"><button onclick="openCard()">+ Cartão</button></div></div>`)
+  + (isAndroidApp ? grp('auto', '📲 Automação deste celular', 'notificações dos bancos · lançamento automático · lembretes', vAndroidCard().replace(/^<div class="card">/, '<div class="grp">'), andWarn) : '')
+  + grp('ia', '🤖 IA', localStorage.getItem('geminiKey') ? 'chave do Gemini configurada' : 'sem chave (modo manual)', `<div class="grp"><h3 class="sub">🤖 IA: organizar prints e análise (opcional)</h3>
+    <div class="small mute">Sem chave: use "Organizar com IA" → copiar instruções → ChatGPT/Gemini → colar resposta. Com uma chave grátis do Gemini fica automático.</div>
+    <label>Chave do Gemini (Google AI Studio)</label>
+    <input type="password" autocomplete="off" placeholder="AIza..." value="${esc(localStorage.getItem('geminiKey') || '')}" onchange="this.value.trim()?localStorage.setItem('geminiKey',this.value.trim()):localStorage.removeItem('geminiKey');toast(this.value.trim()?'Chave salva neste aparelho':'Chave removida')">
+    <div class="small mute" style="margin-top:6px">Crie em <b>aistudio.google.com</b> → "Get API key". Fica salva só neste celular. No plano grátis o Google pode usar o conteúdo enviado para melhorar os serviços dele.</div>
+    <div class="actions"><button class="ghost sm" onclick="openAI()">Organizar prints</button><button class="ghost sm" onclick="openAnalysis()">Perguntar para a IA</button></div></div>`)
+  + grp('look', '🎨 Aparência e 🔒 segurança', `tema ${({dark: 'escuro', light: 'claro', auto: 'do celular'})[th]} · bloqueio ${lockCfg().mode === 'off' ? 'desligado' : 'ligado'}`, `<div class="grp"><h3 class="sub">Aparência</h3>
+    <div class="seg">${[['dark','🌙 Escuro'],['light','☀️ Claro'],['auto','📱 Do celular']].map(([v, l]) => `<button class="chip ${th === v ? 'on' : ''}" onclick="setTheme('${v}')">${l}</button>`).join('')}</div></div>` + vSecurityCard().replace(/^<div class="card">/, '<div class="grp">'))
+  + grp('dados', '💾 Dados e conexão', `versão ${APP_VERSION}`, `<div class="grp"><h3 class="sub">Conexão</h3>
     ${cfg.demo ? '<div>Você está no <b>modo demonstração</b> (dados só neste aparelho).</div>' : `<div class="small">Repositório: <b>${esc(cfg.owner)}/${esc(cfg.repo)}</b> · arquivo <b>${esc(cfg.path)}</b></div>`}
     <div class="actions"><button class="ghost" onclick="sync(true)">Sincronizar agora</button><button class="ghost" onclick="exportJson()">Baixar backup</button></div>
     ${cfg.demo ? '' : '<div class="actions"><button class="ghost" onclick="openToken()">Trocar token</button></div>'}
     <div class="actions"><button class="danger" onclick="disconnect()">Desconectar</button></div>
     <div class="small mute" style="margin-top:8px">Versão das telas: <b>${APP_VERSION}</b></div>
-    <div class="small mute" style="margin-top:8px">Dica: o token vence na data que você escolheu no GitHub. Quando vencer, gere outro e use "Trocar token". Nada se perde.</div></div>`;
+    <div class="small mute" style="margin-top:8px">Dica: o token vence na data que você escolheu no GitHub. Quando vencer, gere outro e use "Trocar token". Nada se perde.</div></div><div class="grp"><h3 class="sub">Apagar dados</h3>
+    <div class="small mute">Para limpar os testes ou começar do zero. Vale para os dois celulares.</div>
+    <div class="actions"><button class="danger" onclick="openReset('mov')">Apagar movimentações</button></div>
+    <div class="actions"><button class="danger" onclick="openReset('all')">Apagar tudo</button></div></div>`);
 }
 
 function renderSetup(){
@@ -697,8 +725,7 @@ function openTx(id, preset){
   window._notifId = !id && preset?._notifId || null; window._dupOk = false;
   openSheet(`<h3>${id ? 'Editar lançamento' : 'Novo lançamento'}</h3>
     ${id ? '' : kindSeg('tx')}
-    ${id || src ? '' : `<div style="text-align:right;margin:-4px 0 8px"><a href="#" onclick="closeSheet();openAI();return false" style="color:var(--pri);font-size:13px">🤖 Organizar prints com IA</a> · <a href="#" onclick="closeSheet();pickImport();return false" style="color:var(--pri);font-size:13px">📄 Importar fatura</a></div>`}
-    ${!id && !src ? `<div class="seg" style="margin-bottom:10px"><button type="button" class="chip" onclick="pasteNotif()">📋 Colar</button><button type="button" class="chip" onclick="takePhoto()">📸 Foto</button><button type="button" class="chip" onclick="pickPrint()">🖼️ Print</button></div>` : ''}
+    ${!id && !src ? `<div class="small mute" style="margin:-2px 0 6px">Preencher automático</div><div class="seg" style="margin-bottom:12px"><button type="button" class="chip" onclick="takePhoto()">📸 Foto</button><button type="button" class="chip" onclick="pickPrint()">🖼️ Prints</button><button type="button" class="chip" onclick="pasteNotif()">📋 Colar</button><button type="button" class="chip" onclick="closeSheet();pickImport()">📄 Fatura</button></div>${localStorage.getItem('geminiKey') ? '' : `<div style="text-align:right;margin:-6px 0 8px"><a href="#" onclick="closeSheet();openAI();return false" style="color:var(--pri);font-size:13px">🤖 Vários prints via ChatGPT</a></div>`}` : ''}
     ${src ? `<div class="note" style="margin:0 0 10px">✨ Preenchido a partir ${src === 'print' ? 'do print' : src === 'foto' ? 'da foto (IA)' : src === 'link' ? 'da automação' : src === 'notif' ? 'da notificação do banco' : 'da notificação'}. Confira e toque em Salvar.</div>` : ''}
     ${preset?._warn ? `<div class="note" style="margin:0 0 10px;color:var(--bad)">${preset._warn}</div>` : ''}
     ${preset?._raw ? `<details style="margin:0 0 10px"><summary class="small mute" style="cursor:pointer">Ver notificação original</summary><div class="note" style="white-space:pre-wrap;margin-top:6px">${esc(preset._raw)}</div></details>` : ''}
@@ -1618,16 +1645,17 @@ function vSimple(ym){
   // reserva
   const fids = fundIds().filter(id => fundsCfg()[id].reserve), rs = fids.map(id => fundState(id, ym));
   const rDue = rs.reduce((a, st) => a + st.monthly, 0), rDone = rs.reduce((a, st) => a + Math.min(st.depMonth, st.monthly), 0), rBal = rs.reduce((a, st) => a + st.balance, 0);
+  const fc = forecast(ym), fcTxt = x => !x || !x.limit || !fc || fc.dnow < 3 ? '' : x.over ? '' : x.risk ? `<div class="small warn">no ritmo, estoura ~dia ${x.day}</div>` : '<div class="small ok">no ritmo, fecha dentro ✅</div>';
   const tile = (onclick, body) => `<div class="tile" style="cursor:pointer" onclick="${onclick}">${body}</div>`;
   const bar = (pct, cls, mark) => `<div class="bar" style="height:6px;margin-top:6px"><i class="${cls}" style="width:${Math.min(pct, 1) * 100}%"></i>${mark != null ? `<b style="left:${mark * 100}%"></b>` : ''}</div>`;
   return `<div class="card"><h2>O mês em 4 números</h2><div class="grid2">
     ${tile("document.getElementById('fixasCard')?.scrollIntoView({behavior:'smooth'})", `<div class="small mute">📌 Contas fixas</div>
       ${fx.length ? `<div><b>${fx.length - fxPend.length} de ${fx.length}</b> pagas</div><div class="small ${fxPend.length ? 'warn' : 'ok'}">${fxPend.length ? 'faltam ' + brl(fxPend.reduce((a, f) => a + f.amount, 0)) : 'tudo pago ✅'}</div>` : '<div class="small mute">nenhuma cadastrada</div>'}`)}
-    ${tile("homeDetail=true;localStorage.setItem('homeDetail','1');render();setTimeout(()=>document.getElementById('catCard')?.scrollIntoView({behavior:'smooth'}),50)", `<div class="small mute">🏠 Casa (variáveis)</div>
-      <div><b class="${lvl(cp)}">${brl(casa)}</b>${casaLim ? `<span class="small mute"> de ${brl(casaLim)}</span>` : ''}</div>${casaLim ? bar(cp, lvl(cp), pace) : '<div class="small mute">sem limites</div>'}`)}
+    ${tile("tab='planejar';planMode='mes';render();setTimeout(()=>document.getElementById('catCard')?.scrollIntoView({behavior:'smooth'}),50)", `<div class="small mute">🏠 Casa (variáveis)</div>
+      <div><b class="${lvl(cp)}">${brl(casa)}</b>${casaLim ? `<span class="small mute"> de ${brl(casaLim)}</span>` : ''}</div>${casaLim ? bar(cp, lvl(cp), pace) + fcTxt(fc?.casa) : '<div class="small mute">sem limites</div>'}`)}
     ${tile("openLivre()", `<div class="small mute">🙋 Livre de cada um</div>
-      ${L.map(x => x.lim ? `<div class="small" style="margin-top:4px"><span class="dot ${x.k}"></span>${esc(pname(x.k))}: <b class="${x.left < 0 ? 'bad' : ''}">${x.left < 0 ? 'passou ' + brl(-x.left) : 'restam ' + brl(x.left)}</b></div>${bar(x.pct, x.pct >= 1 ? 'bad' : x.pct >= .8 ? 'warn' : '')}` : `<div class="small mute">${esc(pname(x.k))}: não definido</div>`).join('')}`)}
-    ${tile("tab='reservas';render();scrollTo(0,0)", `<div class="small mute">🛟 Reserva</div>
+      ${L.map(x => x.lim ? `<div class="small" style="margin-top:4px"><span class="dot ${x.k}"></span>${esc(pname(x.k))}: <b class="${x.left < 0 ? 'bad' : ''}">${x.left < 0 ? 'passou ' + brl(-x.left) : 'restam ' + brl(x.left)}</b></div>${bar(x.pct, x.pct >= 1 ? 'bad' : x.pct >= .8 ? 'warn' : '')}${(() => { const f = fc?.livre.find(l => l.k === x.k); return f && f.risk && !f.over && fc.dnow >= 3 ? `<div class="small warn">acaba ~dia ${f.day}</div>` : ''; })()}` : `<div class="small mute">${esc(pname(x.k))}: não definido</div>`).join('')}`)}
+    ${tile("tab='planejar';planMode='reserva';render();scrollTo(0,0)", `<div class="small mute">🛟 Reserva</div>
       ${rs.length ? `<div><b class="ok">${brl(rBal)}</b></div><div class="small ${rDone >= rDue ? 'ok' : 'warn'}">${rDone >= rDue ? 'guardado este mês ✅' : 'guardar ' + brl(rDue - rDone)}</div>` : '<div class="small mute">sem reserva</div>'}`)}
   </div></div>`;
 }
@@ -1638,7 +1666,7 @@ function openLivre(){
     ${['a', 'b'].map(k => { const st = livreState(k, ym), it = items(k);
       return `<label><span class="dot ${k}"></span>${esc(pname(k))}: ${brl(st.spent)} de ${brl(st.lim)} · <span class="${st.left < 0 ? 'bad' : 'ok'}">${st.left < 0 ? 'passou ' + brl(-st.left) : 'restam ' + brl(st.left)}</span></label>
         ${it.length ? it.slice(0, 12).map(txRow).join('') : '<div class="small mute">Nada ainda.</div>'}${it.length > 12 ? `<div class="small mute">+ ${it.length - 12} outros no Extrato</div>` : ''}`; }).join('')}
-    <div class="actions"><button class="ghost" onclick="closeSheet();tab='ajustes';render()">Mudar valores</button><button onclick="closeSheet()">Fechar</button></div>`);
+    <div class="actions"><button class="ghost" onclick="goAjustes('pessoas')">Mudar valores</button><button onclick="closeSheet()">Fechar</button></div>`);
 }
 let homeDetail = localStorage.getItem('homeDetail') === '1';
 
@@ -1673,10 +1701,10 @@ function fcLines(f){
 }
 function vForecastCard(ym){
   const f = forecast(ym);
-  if (!f || f.dnow < 3) return `<div class="card"><div class="row" style="padding:0"><span>🤖 Análise das finanças</span><button class="sm" onclick="openAnalysis()">Abrir</button></div></div>`;
+  if (!f || f.dnow < 3) return '';
   return `<div class="card"><h2>🔮 Previsão do mês</h2>${fcLines(f)}
     <div class="small mute" style="margin-top:6px">Dia ${f.dnow} de ${f.days}. Mantendo o ritmo de gastos deste mês.</div>
-    <div class="actions"><button class="ghost" onclick="openAnalysis()">🤖 Análise e perguntas para a IA</button></div></div>`;
+    <div class="actions"><button class="ghost" onclick="openAnalysis()">🤖 Perguntar para a IA</button></div></div>`;
 }
 
 /* ================= gastos repetidos / assinaturas (sem IA) ================= */
@@ -1694,7 +1722,7 @@ function recurring(){
   }).filter(Boolean).sort((a, b) => b.amount - a.amount);
 }
 function recLines(list){
-  return list.map(r => `<div class="row" onclick="closeSheet();fQ='${esc(r.name).replace(/'/g, '')}';fC='';fP='';tab='extrato';render()"><div><div>${catOf(r.category).icon} ${esc(r.name)}</div>
+  return list.map(r => `<div class="row" onclick="closeSheet();fQ='${esc(r.name).replace(/'/g, '')}';fC='';fP='';tab='extrato';extrMode='tx';render();scrollTo(0,0)"><div><div>${catOf(r.category).icon} ${esc(r.name)}</div>
     <div class="small mute">${r.months} meses · última ${fmtDate(r.last)}${r.stale ? ' · <span class="warn">parou?</span>' : ''}</div></div>
     <div style="text-align:right"><b>${brl(r.amount)}</b><div class="small mute">${brl(r.amount * 12)}/ano</div></div></div>`).join('');
 }
@@ -1792,7 +1820,7 @@ function mdLite(t){
   t = esc(fromAI(t)).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/^#{1,4}\s*(.+)$/gm, '<b>$1</b>').replace(/(^|\s)\*([^*\n]+)\*/g, '$1<i>$2</i>');
   return t.split('\n').map(l => /^\s*[-*•]\s+/.test(l) ? `<div style="padding-left:14px;text-indent:-10px">• ${l.replace(/^\s*[-*•]\s+/, '')}</div>` : l.trim() ? `<div>${l}</div>` : '<div style="height:6px"></div>').join('');
 }
-function drawChat(){
+function drawChat(noScroll){
   const el = $('#aiChat'); if (!el) return;
   el.innerHTML = aiChat.map(m => m.role === 'user' ? `<div class="small" style="margin:10px 0 4px;text-align:right"><span style="background:var(--pri);color:#fff;padding:6px 10px;border-radius:12px;display:inline-block;text-align:left">${esc(fromAI(m.text))}</span></div>`
     : `<div class="note" style="margin:4px 0 8px">${m.wait ? '🤖 Pensando…' : m.err ? `<span class="bad">${esc(m.text)}</span>` : mdLite(m.text)}</div>`).join('');
@@ -1800,23 +1828,22 @@ function drawChat(){
   document.querySelectorAll('#aiQs .chip, #aiAsk').forEach(b => { b.disabled = busy; b.style.opacity = busy ? .5 : 1; });
   if (aiChat.length) el.insertAdjacentHTML('beforeend', `<div style="text-align:right"><a href="#" class="small" style="color:var(--pri)" onclick="aiChat=[];drawChat();return false">🗑️ Limpar conversa</a></div>`);
   const lastQ = [...el.querySelectorAll('div.small')].filter(x => x.style.textAlign === 'right').pop();
-  lastQ?.scrollIntoView({behavior: 'smooth', block: 'start'});
+  if (!noScroll) lastQ?.scrollIntoView({behavior: 'smooth', block: 'start'});
 }
-function openAnalysis(q, auto){
-  const key = localStorage.getItem('geminiKey'), f = forecast(ymOf(today())), rec = recurring(), g = reserveGoal();
-  openSheet(`<h3>🤖 Análise</h3>
-    ${f && f.dnow >= 3 ? `<label>🔮 Previsão do mês</label>${fcLines(f) || '<div class="small mute">Sem limites definidos.</div>'}` : ''}
-    <label>🔁 Gastos que se repetem todo mês</label>
+function analysisBody(){
+  const key = localStorage.getItem('geminiKey'), rec = recurring();
+  return `<h2>🔁 Gastos que se repetem todo mês</h2>
     ${rec.length ? recLines(rec.slice(0, 8)) + `<div class="small mute" style="margin-top:4px">Somam ~${brl(rec.reduce((a, r) => a + r.amount, 0))}/mês (${brl(rec.reduce((a, r) => a + r.amount, 0) * 12)}/ano).</div>` : '<div class="small mute">Nada repetido ainda (precisa de pelo menos 2 meses de lançamentos).</div>'}
-    ${g ? `<label>🎯 Reserva de emergência</label><div class="small">${brl(g.bal)} de ${brl(g.goal)} · ${goalLine(g)}</div>` : ''}
-    <label>Perguntar para a IA</label>
+    <h2 style="margin-top:18px">🤖 Perguntar para a IA</h2>
     <div class="chips" id="aiQs" style="flex-wrap:wrap">${AI_QS.map(([l, t], i) => `<button type="button" class="chip" onclick="aiQuick(${i})">${l}</button>`).join('')}</div>
     <div id="aiChat"></div>
     <textarea id="aiQ" rows="2" placeholder="Pergunte o que quiser. Ex: dá para fazer uma viagem de R$ 4.000 em março?" style="margin-top:8px"></textarea>
     <div class="actions">${key ? `<button id="aiAsk" onclick="askAI()">Perguntar</button>` : ''}<button class="ghost" onclick="copyAnalysis()">📋 Copiar para ${key ? 'outra IA' : 'o ChatGPT/Gemini'}</button></div>
-    <div class="small mute" style="margin-top:6px">${key ? 'Vai para o Gemini só um resumo: totais, categorias e nomes de lojas, sem os nomes de vocês e sem cartões.' : 'Sem chave do Gemini: copie e cole no ChatGPT ou Gemini. Com uma chave (Ajustes → IA) a resposta aparece aqui.'}</div>`);
-  drawChat();
-  if (q){ $('#aiQ').value = q; if (auto && key) askAI(); }
+    <div class="small mute" style="margin-top:6px">${key ? 'Vai para o Gemini só um resumo: totais, categorias e nomes de lojas, sem os nomes de vocês e sem cartões.' : 'Sem chave do Gemini: copie e cole no ChatGPT ou Gemini. Com uma chave (Ajustes → IA) a resposta aparece aqui.'}</div>`;
+}
+function openAnalysis(q, auto){
+  closeSheet(); tab = 'planejar'; planMode = 'ia'; render(); scrollTo(0, 0);
+  if (q){ $('#aiQ').value = q; if (auto && localStorage.getItem('geminiKey')){ aiChat = []; askAI(); } }
 }
 function aiQuick(i){
   const [l, t] = AI_QS[i];
@@ -1911,8 +1938,8 @@ function catRow(r, pace, by, subBy){
       ${r.own ? `<div class="small mute" style="padding:4px 0">Geral (sem subcategoria): ${brl(r.own)}</div>` : ''}
       <div style="padding:4px 0"><a href="#" onclick="goCat('${r.id}');return false" class="small" style="color:var(--pri)">Ver lançamentos ›</a></div></div>` : ''}</div>`;
 }
-function vBudgetAlert(ym){
-  const hot = limitNodes(ym).filter(r => r.pct != null && r.pct >= .8).sort((x, y) => y.pct - x.pct);
+function vBudgetAlert(ym, onlyOver){
+  const hot = limitNodes(ym).filter(r => r.pct != null && r.pct >= (onlyOver ? 1 : .8)).sort((x, y) => y.pct - x.pct);
   const neg = fundNodes(ym).filter(st => st.balance < 0);
   if (!hot.length && !neg.length) return '';
   if (!hot.length) return `<div class="card" style="border-color:#f59e0b"><h2>♻️ Caixinhas no vermelho</h2>${neg.map(st => `<div class="row" onclick="goCat('${st.cat}')"><span>${catOf(st.cat).icon} ${esc(catLabel(st.cat))}</span><span class="small">${fundLine(st)} <button class="sm ghost" onclick="event.stopPropagation();openMove({to:'fund:${st.cat}',amount:${-st.balance}})">Cobrir</button></span></div>`).join('')}</div>`;
@@ -2195,7 +2222,7 @@ async function readPrint(file){
     closeSheet(); fillFromText(data.text, true);
   }catch(e){ console.error(e); closeSheet(); toast('Não consegui ler o print (precisa de internet)'); }
 }
-function pickPrint(){ const i = document.createElement('input'); i.type = 'file'; i.accept = 'image/*'; i.onchange = () => { const f = i.files[0]; if (!f) return; localStorage.getItem('geminiKey') ? runGemini([f]) : readPrint(f); }; i.click(); }
+function pickPrint(){ const key = localStorage.getItem('geminiKey'), i = document.createElement('input'); i.type = 'file'; i.accept = 'image/*'; i.multiple = !!key; i.onchange = () => { const f = [...i.files]; if (!f.length) return; key ? runGemini(f) : readPrint(f[0]); }; i.click(); }
 
 /* Links vindos de atalhos/automação/compartilhar:  ?valor=45,90&desc=Padaria&cartao=1234  ou  ?texto=<notificação>  (&auto=1 salva direto) */
 async function handleIncoming(){
@@ -2326,7 +2353,7 @@ function vAndroidCard(){
   const hasBat = typeof Android.isIgnoringBattery === 'function', bat = hasBat && Android.isIgnoringBattery();
   const step = (done, txt, btn) => `<div class="row"><span>${done ? '✅' : '⬜'} ${txt}</span>${done ? '' : btn}</div>`;
   return `<div class="card"><h2>Configurar este celular</h2>
-    ${step(!!cfg.me, cfg.me ? `Este celular é de <b>${esc(pname(cfg.me))}</b>` : 'Escolha de quem é este celular', `<button class="sm" onclick="document.getElementById('meSel').scrollIntoView({behavior:'smooth'})">Escolher</button>`)}
+    ${step(!!cfg.me, cfg.me ? `Este celular é de <b>${esc(pname(cfg.me))}</b>` : 'Escolha de quem é este celular', `<button class="sm" onclick="goAjustes('pessoas','meSel')">Escolher</button>`)}
     ${step(ok, 'Ler notificações dos bancos', `<button class="sm" onclick="Android.openNotifSettings()">Permitir</button>`)}
     ${hasBat ? step(bat, 'Funcionar com a tela desligada', `<button class="sm" onclick="Android.requestIgnoreBattery()">Permitir</button>`)
       : step(false, 'Bateria: em Configurações → Apps → Finanças → Bateria, escolha <b>Sem restrições</b>', `<button class="sm ghost" onclick="Android.openAppInfo()">Abrir</button>`)}
