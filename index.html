@@ -81,7 +81,7 @@ h3.sub{font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:var(--
 .tx .em{font-size:20px;width:34px;height:34px;display:grid;place-items:center;background:var(--bg);border-radius:10px;flex:none}
 .tx .mid{flex:1;min-width:0}.tx .mid div:first-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px}
-.dot.a{background:var(--a)}.dot.b{background:var(--b)}
+.dot.a{background:var(--a)}.dot.b{background:var(--b)}.dot.both{background:linear-gradient(90deg,var(--a) 50%,var(--b) 50%)}
 .empty{text-align:center;color:var(--mute);padding:18px 0}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;text-align:center}
@@ -133,7 +133,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.10-13';
+const APP_VERSION = '2026.12.10-14';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -375,7 +375,7 @@ const allParts = () => D().tx.flatMap(parts);
 /* saldo > 0 => B deve para A ; saldo < 0 => A deve para B. Conta só parcelas até o mês atual. */
 function balance(){
   const now = ymOf(today()), from = (D().settings || {}).trackFrom || '0000-00'; let bal = 0;   // acerto conta a partir de quando começaram a usar o app
-  for (const p of allParts()) if (p.ym <= now && p.ym >= from){ if (p.tx.payer === 'a') bal += p.b; else bal -= p.a; }
+  for (const p of allParts()) if (p.ym <= now && p.ym >= from){ bal += paidBy(p).a - p.a; }
   for (const s of D().settlements) bal += s.from === 'a' ? s.amount : -s.amount;
   return bal;
 }
@@ -391,7 +391,14 @@ function catOptions(cur, withEmpty){
     subsOf(c.id).map(s => `<option value="${esc(s.id)}" ${s.id === cur ? 'selected' : ''}>&nbsp;&nbsp;&nbsp;↳ ${esc(s.icon)} ${esc(s.name)}</option>`).join('')).join('');
 }
 const catOf = id => { const c = D().categories.find(c => c.id === id) || {icon:'📦', name:'Outros'}; return {...c, icon: esc(c.icon)}; };
-const pname = k => D().people[k]?.name || k;
+const pname = k => k === 'both' ? 'os dois' : D().people[k]?.name || k;
+/* quanto cada um pagou de uma parcela/lançamento: "os dois" divide pelo valor que cada um informou */
+function paidBy(p){
+  const t = p.tx;
+  if (t.payer !== 'both') return t.payer === 'b' ? {a: 0, b: p.amount} : {a: p.amount, b: 0};
+  const a = t.amount ? Math.round(p.amount * Math.min(t.paidA || 0, t.amount) / t.amount) : 0;
+  return {a, b: p.amount - a};
+}
 
 /* ================= telas ================= */
 let tab = 'home', curYm = ymOf(today());
@@ -451,7 +458,7 @@ function vMonthSummary(ym){
   const ps = allParts().filter(p => p.ym === ym);
   const tot = ps.reduce((s, p) => s + p.amount, 0), sa = ps.reduce((s, p) => s + p.a, 0), sb = ps.reduce((s, p) => s + p.b, 0);
   const ia = totalIncome('a', ym), ib = totalIncome('b', ym), ra = ratioA(ym), xa = extrasFor('a', ym), xb = extrasFor('b', ym);
-  const paidA = ps.filter(p => p.tx.payer === 'a').reduce((s, p) => s + p.amount, 0), paidB = tot - paidA;
+  const paidA = ps.reduce((s, p) => s + paidBy(p).a, 0), paidB = tot - paidA;
   const saved = D().savings.filter(x => ymOf(x.date) === ym).reduce((s, x) => s + x.amount, 0);
   return `<div class="card"><h2>Resumo do mês</h2>
     <div class="grid2">
@@ -482,13 +489,13 @@ function txRow(p){
   const splitTxt = {prop:'proporcional', half:'meio a meio', a:'só ' + pname('a'), b:'só ' + pname('b')}[t.split];
   return `<div class="tx" onclick="openTx('${t.id}')"><div class="em">${c.icon}</div>
     <div class="mid"><div>${esc(t.desc || c.name)}${p.n > 1 ? ` <span class="small mute">${p.i}/${p.n}</span>` : ''}</div>
-    <div class="small mute"><span class="dot ${t.payer}"></span>${esc(pname(t.payer))} · ${card ? '💳 ' + esc(card.name) : esc(t.method || '')} · ${splitTxt}</div></div>
+    <div class="small mute"><span class="dot ${t.payer}"></span>${t.payer === 'both' ? `${esc(pname('a'))} ${brl(t.paidA || 0)} + ${esc(pname('b'))} ${brl(t.amount - (t.paidA || 0))}` : esc(pname(t.payer))} · ${card ? '💳 ' + esc(card.name) : esc(t.method || '')} · ${splitTxt}</div></div>
     <div style="text-align:right"><b>${brl(p.amount)}</b><div class="small mute">${fmtDate(t.date)}</div></div></div>`;
 }
 let fQ = '', fP = '', fC = '';
 function txList(){
   const q = fQ.toLowerCase();
-  const ps = allParts().filter(p => p.ym === curYm && (!fP || p.tx.payer === fP) && (!fC || inCat(p.tx.category, fC)) &&
+  const ps = allParts().filter(p => p.ym === curYm && (!fP || p.tx.payer === fP || p.tx.payer === 'both') && (!fC || inCat(p.tx.category, fC)) &&
     (!q || (p.tx.desc || '').toLowerCase().includes(q) || catOf(p.tx.category).name.toLowerCase().includes(q))).sort((x, y) => y.tx.date.localeCompare(x.tx.date));
   const tot = ps.reduce((s, p) => s + p.amount, 0);
   return `<div class="row" style="padding-top:0"><span class="small mute">${ps.length} lançamento(s)</span><b>${brl(tot)}</b></div>` +
@@ -706,7 +713,7 @@ const splitOpts = () => [['prop','Proporcional'],['half','Meio a meio'],['a','S�
 const whoOpts = () => [['a', esc(pname('a'))], ['b', esc(pname('b'))]];
 
 function methodChips(payer, cur){
-  const cards = D().cards.filter(c => c.owner === payer).map(c => ['card:' + c.id, '💳 ' + esc(c.name)]);
+  const cards = D().cards.filter(c => payer === 'both' || c.owner === payer).map(c => ['card:' + c.id, '💳 ' + esc(c.name)]);
   const opts = [['Pix','Pix'],['Débito','Débito'],['Dinheiro','Dinheiro'],['Boleto','Boleto'], ...cards];
   return chips('method', opts, opts.some(o => o[0] === cur) ? cur : 'Pix');
 }
@@ -733,7 +740,10 @@ function openTx(id, preset){
     <label>Descrição</label><input id="f_desc" list="descs" value="${esc(t.desc || '')}" placeholder="ex: Mercado do mês" autocomplete="off">
     <datalist id="descs">${[...new Set(D().tx.slice().sort((x, y) => y.date.localeCompare(x.date)).map(x => x.desc).filter(Boolean))].slice(0, 60).map(x => `<option value="${esc(x)}">`).join('')}</datalist>
     <label>Categoria</label>${catChips('cat', t.category)}
-    <label>Quem pagou?</label>${seg('payer', whoOpts(), t.payer)}
+    <label>Quem pagou?</label>${seg('payer', [...whoOpts(), ['both', 'Os dois']], t.payer)}
+    <div id="bothBox" style="display:${t.payer === 'both' ? '' : 'none'}"><label>Quanto ${esc(pname('a'))} pagou?</label>
+      <div style="display:flex;gap:8px"><input id="f_paidA" inputmode="decimal" placeholder="R$ 0,00" value="${t.payer === 'both' ? centsToInput(t.paidA || 0) : ''}" style="flex:1"><button type="button" class="ghost sm" onclick="const v=parseMoney($('#f_amount').value);$('#f_paidA').value=centsToInput(Math.round(v/2));$('#f_paidA').dispatchEvent(new Event('input'))">Metade</button></div>
+      <div class="small mute" id="paidBHint" style="margin-top:4px"></div></div>
     <label>Como pagou?</label><div id="methodBox"></div>
     <div id="instBox"><label>Parcelas</label><select id="f_inst">${Array.from({length: 24}, (_, i) => `<option ${i + 1 === (t.installments || 1) ? 'selected' : ''}>${i + 1}</option>`).join('')}</select></div>
     <label>De quem é esse gasto?</label>${chips('split', splitOpts(), t.split)}
@@ -743,10 +753,16 @@ function openTx(id, preset){
     <div class="actions">${id ? `<button class="danger" onclick="ask('Apagar este lançamento?').then(ok=>{if(ok){dispatch('delTx',{id:'${id}'});closeSheet()}})">Apagar</button>` : ''}<button id="txSave" onclick="saveTx('${id || ''}')">Salvar</button></div>`);
   refreshMethod(method);
   const hint = () => {
-    const amt = parseMoney($('#f_amount').value), ym = ymOf($('#f_date').value || today()), s = shares(val('split'), ym, amt), payer = val('payer'), other = payer === 'a' ? 'b' : 'a';
-    $('#splitHint').innerHTML = amt ? `${esc(pname('a'))}: <b>${brl(s.a)}</b> · ${esc(pname('b'))}: <b>${brl(s.b)}</b>` + (s[other] ? ` → ${esc(pname(other))} fica devendo ${brl(s[other])} para ${esc(pname(payer))}` : '') : 'Digite o valor para ver a divisão.';
+    const amt = parseMoney($('#f_amount').value), ym = ymOf($('#f_date').value || today()), s = shares(val('split'), ym, amt), payer = val('payer');
+    $('#bothBox').style.display = payer === 'both' ? '' : 'none';
+    const pa = payer === 'both' ? Math.min(Math.max(parseMoney($('#f_paidA').value) || 0, 0), amt) : payer === 'a' ? amt : 0;
+    if (payer === 'both') $('#paidBHint').innerHTML = amt ? `${esc(pname('b'))} pagou o resto: <b>${brl(amt - pa)}</b>` : '';
+    const owe = pa - s.a;                                                            // >0: B deve para A
+    $('#splitHint').innerHTML = amt ? `${esc(pname('a'))}: <b>${brl(s.a)}</b> · ${esc(pname('b'))}: <b>${brl(s.b)}</b>` +
+      (owe > 0 ? ` → ${esc(pname('b'))} fica devendo ${brl(owe)} para ${esc(pname('a'))}` : owe < 0 ? ` → ${esc(pname('a'))} fica devendo ${brl(-owe)} para ${esc(pname('b'))}` : payer === 'both' ? ' → ninguém fica devendo' : '') : 'Digite o valor para ver a divisão.';
   };
   $('[data-name=payer]').addEventListener('change', () => { refreshMethod(val('method')); hint(); });
+  $('#f_paidA').addEventListener('input', hint);
   let splitTouched = !!id, progSplit = false;
   $('[data-name=split]').addEventListener('change', () => { if (!progSplit) splitTouched = true; hint(); });
   const followCat = () => { if (splitTouched) return; progSplit = true; setChip('split', defaultSplit($('#f_desc').value, val('cat'))); progSplit = false; };
@@ -772,7 +788,9 @@ function saveTx(id){
     }
   }
   const m = val('method'), isCard = m.startsWith('card:'), old = id ? D().tx.find(x => x.id === id) : window._txExtra || {};
-  dispatch('tx', {...old, id: id || uid(), amount, desc: $('#f_desc').value.trim(), category: val('cat'), payer: val('payer'), split: val('split'),
+  const payer = val('payer'), paidA = payer === 'both' ? parseMoney($('#f_paidA').value) || 0 : undefined;
+  if (payer === 'both' && !(paidA > 0 && paidA < amount)) return toast(`Informe quanto ${pname('a')} pagou (entre zero e o total)`);
+  dispatch('tx', {...old, id: id || uid(), amount, desc: $('#f_desc').value.trim(), category: val('cat'), payer, paidA, split: val('split'),
     date: $('#f_date').value || today(), method: isCard ? 'Cartão' : m, card: isCard ? m.slice(5) : null, installments: isCard ? Number($('#f_inst').value) : 1});
   if (!id && window._notifId){ removeNotif(window._notifId); window._notifId = null; }
   closeSheet();
@@ -916,9 +934,9 @@ function monthStats(ym){
   const cats = {}; ps.forEach(p => { const k = topCat(p.tx.category); cats[k] = (cats[k] || 0) + p.amount; });
   const saved = k => d.savings.filter(x => ymOf(x.date) === ym && x.owner === k).reduce((s, x) => s + x.amount, 0);
   const big = ps.slice().sort((x, y) => y.amount - x.amount)[0];
-  const catsBy = {}; ps.forEach(p => { const k = topCat(p.tx.category), c = catsBy[k] = catsBy[k] || {a: 0, b: 0}; c[p.tx.payer] += p.amount; });
+  const catsBy = {}; ps.forEach(p => { const k = topCat(p.tx.category), c = catsBy[k] = catsBy[k] || {a: 0, b: 0}, pb = paidBy(p); c.a += pb.a; c.b += pb.b; });
   return {ym, n: ps.length, tot, sa, sb, ia: totalIncome('a', ym), ib: totalIncome('b', ym), xa: extrasFor('a', ym), xb: extrasFor('b', ym), catsBy, cats, big,
-    paidA: sum(p => p.tx.payer === 'a'), paidB: sum(p => p.tx.payer === 'b'), savA: saved('a'), savB: saved('b'), savJ: saved('joint')};
+    paidA: ps.reduce((x, p) => x + paidBy(p).a, 0), paidB: ps.reduce((x, p) => x + paidBy(p).b, 0), savA: saved('a'), savB: saved('b'), savJ: saved('joint')};
 }
 const pctChange = (a, b) => b ? Math.round((a - b) / b * 100) : null;
 function openClosing(ym){
@@ -1878,8 +1896,8 @@ async function askAI(){
 
 /* ================= limites por categoria ================= */
 let catView = '';
-function catSpendBy(ym){ const m = {}; allParts().filter(p => p.ym === ym).forEach(p => { const k = topCat(p.tx.category), c = m[k] = m[k] || {a: 0, b: 0}; c[p.tx.payer] += p.amount; }); return m; }
-function subSpendBy(ym){ const m = {}; allParts().filter(p => p.ym === ym).forEach(p => { const c = m[p.tx.category] = m[p.tx.category] || {a: 0, b: 0}; c[p.tx.payer] += p.amount; }); return m; }
+function catSpendBy(ym){ const m = {}; allParts().filter(p => p.ym === ym).forEach(p => { const k = topCat(p.tx.category), c = m[k] = m[k] || {a: 0, b: 0}, pb = paidBy(p); c.a += pb.a; c.b += pb.b; }); return m; }
+function subSpendBy(ym){ const m = {}; allParts().filter(p => p.ym === ym).forEach(p => { const c = m[p.tx.category] = m[p.tx.category] || {a: 0, b: 0}, pb = paidBy(p); c.a += pb.a; c.b += pb.b; }); return m; }
 function splitLine(by){
   const t = by.a + by.b; if (!t) return '';
   return `<div class="split" style="height:5px;margin:5px 0 2px"><i style="width:${by.a / t * 100}%"></i><i style="width:${by.b / t * 100}%"></i></div>
