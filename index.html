@@ -121,7 +121,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.10-1';
+const APP_VERSION = '2026.12.10-2';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -158,13 +158,13 @@ const DEFAULT_CATS = [
 
 function emptyData(){
   return {version:1, people:{a:{name:'Pessoa A'}, b:{name:'Pessoa B'}}, incomes:[], categories:DEFAULT_CATS,
-          cards:[], fixed:[], tx:[], settlements:[], savings:[], budgets:{}, extras:[], settings:{}, funds:{}};
+          cards:[], fixed:[], tx:[], settlements:[], savings:[], budgets:{}, extras:[], settings:{}, funds:{}, moves:[]};
 }
 
 /* Toda alteração é uma "operação". Elas ficam numa fila (funciona offline)
    e são reaplicadas sobre a versão mais recente do GitHub antes de salvar. */
 function applyOp(d, op){
-  d = structuredClone(d); const p = op.p; d.budgets = d.budgets || {}; d.extras = d.extras || []; d.settings = d.settings || {};
+  d = structuredClone(d); const p = op.p; d.budgets = d.budgets || {}; d.moves = d.moves || []; d.extras = d.extras || []; d.settings = d.settings || {};
   const up = (list, item) => { const i = d[list].findIndex(x => x.id === item.id); i >= 0 ? d[list][i] = item : d[list].push(item); };
   const del = (list, id) => d[list] = d[list].filter(x => x.id !== id);
   switch (op.t){
@@ -188,6 +188,8 @@ function applyOp(d, op){
       break;
     }
     case 'budgets': d.budgets = {...p}; break;
+    case 'move': up('moves', p); break;
+    case 'delMove': del('moves', p.id); break;
     case 'fund': d.funds = {...(d.funds || {})}; if (p.cfg) d.funds[p.cat] = p.cfg; else delete d.funds[p.cat]; break;
     case 'merchant':
       d.merchants = {...(d.merchants || {}), [p.key]: {name: p.name, category: p.category, ...(p.auto !== undefined ? {auto: p.auto} : (d.merchants || {})[p.key]?.auto !== undefined ? {auto: d.merchants[p.key].auto} : {})}};
@@ -195,7 +197,7 @@ function applyOp(d, op){
       break;
     case 'reset':
       if (p.scope === 'all') return emptyData();
-      d.tx = []; d.settlements = []; d.savings = []; d.extras = [];
+      d.tx = []; d.settlements = []; d.savings = []; d.extras = []; d.moves = [];
       break;
     case 'extra': up('extras', p); break;
     case 'delExtra': del('extras', p.id); break;
@@ -853,6 +855,7 @@ function openClosing(ym){
     <div>${bal === 0 ? '<span class="ok">Tudo acertado 🎉</span>' : `<b>${esc(pname(bal > 0 ? 'b' : 'a'))}</b> deve <b>${brl(Math.abs(bal))}</b> para <b>${esc(pname(bal > 0 ? 'a' : 'b'))}</b>`}</div>
     ${over.length ? `<label>Limites estourados</label>${over.map(([id, lim, sp]) => `<div class="row"><span>${catOf(id).icon} ${esc(catLabel(id))}</span><span class="bad">${brl(sp)} de ${brl(lim)} (+${brl(sp - lim)})</span></div>`).join('')}`
       : Object.keys(b).length ? '<label>Limites</label><div class="ok">Todas as categorias ficaram dentro do limite ✅</div>' : ''}
+    ${(() => { const lo = leftovers(ym); return lo.length ? `<label>Sobrou no mês (dá para mover para uma caixinha)</label>${lo.map(l => `<div class="row"><span>${catOf(l.id).icon} ${esc(catLabel(l.id))}</span><span><b class="ok">${brl(l.left)}</b> <button class="sm ghost" onclick="openMove({from:'left:${l.id}',amount:${l.left},ym:'${ym}'})">Mover</button></span></div>`).join('')}` : ''; })()}
     ${fundIds().length ? `<label>Caixinhas</label>${fundNodes(ym).map(st => `<div class="row"><span>${catOf(st.cat).icon} ${esc(catLabel(st.cat))}</span><span class="small">${fundLine(st)}</span></div>`).join('')}` : ''}
     <label>Por categoria (comparado ao mês anterior)</label>
     ${catList.length ? catList.map(([id, v]) => { const c = pctChange(v, p.cats[id] || 0);
@@ -1287,7 +1290,9 @@ function fundState(cat, ym){
   const spent = ps.reduce((a, p) => a + p.amount, 0), spentMonth = ps.filter(p => p.ym === ym).reduce((a, p) => a + p.amount, 0);
   const deps = D().savings.filter(x => x.fund === cat && ymOf(x.date) <= ym);
   const deposited = deps.reduce((a, x) => a + x.amount, 0), depMonth = deps.filter(x => ymOf(x.date) === ym).reduce((a, x) => a + x.amount, 0);
-  const inflow = f.reserve ? deposited : n * monthly;
+  const mv = (D().moves || []).filter(m => ymOf(m.date) <= ym && ymOf(m.date) >= f.start);
+  const moved = mv.filter(m => m.to === 'fund:' + cat).reduce((a, m) => a + m.amount, 0) - mv.filter(m => m.from === 'fund:' + cat).reduce((a, m) => a + m.amount, 0);
+  const inflow = (f.reserve ? deposited : n * monthly) + moved;
   const balance = (f.initial || 0) + inflow - spent;
   return {cat, monthly, reserve: !!f.reserve, start: f.start, balance, spent, spentMonth, deposited, depMonth, toDeposit: f.reserve ? Math.max(0, monthly - depMonth) : 0,
     recover: balance < 0 && monthly ? Math.ceil(-balance / monthly) : 0};
@@ -1318,7 +1323,69 @@ function vFundsReserveCard(){
       return `<div class="row" onclick="openCat('${id}')"><div><div>${catOf(id).icon} ${esc(catLabel(id))} <span class="small mute">${st.reserve ? '🐷 reserva de verdade' : '♻️ só no app'}</span></div>
         <div class="small mute">+${brl(st.monthly)}/mês · gasto desde ${monthName(st.start).split(' ')[0].toLowerCase()}: ${brl(st.spent)}${st.reserve ? ` · guardado: ${brl(st.deposited)}` : ''}</div></div>
         <b class="${st.balance < 0 ? 'bad' : 'ok'}" style="white-space:nowrap">${brl(st.balance)}</b></div>`; }).join('')}
+    <div class="actions"><button class="ghost" onclick="openMove()">↔️ Remanejar</button></div>
+    ${vMovesList()}
     <div class="small mute" style="margin-top:6px">Toque numa caixinha para ajustar. "Reserva de verdade" = o saldo é o que vocês realmente guardaram.</div></div>`;
+}
+
+
+/* ================= remanejar (sobra → caixinha, caixinha → caixinha, cobrir categoria, liberar) ================= */
+function leftovers(ym){
+  const out = [];
+  budgetRows(ym).forEach(r => {
+    if (!r.fund && r.limit && !r.fromSubs){ const left = r.limit - (r.counted ?? r.spent); if (left > 0) out.push({id: r.id, left}); }
+    const parentLeft = r.limit ? r.limit - (r.counted ?? r.spent) : Infinity;     // subcategoria não sobra se a principal estourou
+    r.subs.forEach(sr => { const left = Math.min(sr.limit - sr.spent, parentLeft); if (!sr.fund && sr.limit && left > 0) out.push({id: sr.id, left}); });
+  });
+  return out.sort((a, b) => b.left - a.left);
+}
+function moveLabel(k){
+  if (k === 'free') return '💵 Dinheiro livre';
+  const [t, c] = [k.slice(0, k.indexOf(':')), k.slice(k.indexOf(':') + 1)];
+  return t === 'fund' ? `♻️ Caixinha ${catLabel(c)}` : t === 'left' ? `Sobra de ${catLabel(c)}` : `Limite de ${catLabel(c)}`;
+}
+function openMove(pre = {}){
+  const ym = pre.ym || curYm, funds = fundIds().map(id => fundState(id));
+  const srcs = [...funds.map(st => [`fund:${st.cat}`, `♻️ Caixinha ${catLabel(st.cat)} (saldo ${brl(st.balance)})`]),
+    ...leftovers(ym).map(l => [`left:${l.id}`, `📉 Sobra de ${catLabel(l.id)} em ${monthName(ym).split(' ')[0].toLowerCase()} (${brl(l.left)})`]),
+    ['free', '💵 Dinheiro extra (13º, sobra geral...)']];
+  const dsts = [...funds.map(st => [`fund:${st.cat}`, `♻️ Caixinha ${catLabel(st.cat)}`]),
+    ...tops().filter(c => !isFund(c.id)).flatMap(c => [[`cat:${c.id}`, `➕ Reforçar limite: ${c.name}`], ...subsOf(c.id).filter(sc => !isFund(sc.id)).map(sc => [`cat:${sc.id}`, `➕ Reforçar limite: ${c.name} › ${sc.name}`])]),
+    ['free', '💵 Liberar (sai das caixinhas, vira dinheiro livre)']];
+  const opt = (list, cur) => list.map(([v, l]) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(l)}</option>`).join('');
+  openSheet(`<h3>↔️ Remanejar</h3>
+    <div class="small mute">Tire de onde sobrou e coloque onde faltou.</div>
+    <label>De onde sai</label><select id="mv_from" onchange="moveHint()">${opt(srcs, pre.from || srcs[0]?.[0])}</select>
+    <label>Para onde vai</label><select id="mv_to" onchange="moveHint()">${opt(dsts, pre.to || (funds.length ? dsts[1]?.[0] : dsts[0]?.[0]))}</select>
+    <label>Valor</label><input class="money" id="mv_amount" inputmode="decimal" placeholder="R$ 0,00" value="${centsToInput(pre.amount)}" oninput="moveHint()">
+    <label>Mês (para sobras e reforços de limite)</label><input id="mv_ym" type="month" value="${ym}">
+    <label>Observação</label><input id="mv_note" placeholder="ex: ajuste de fim de ano" value="${esc(pre.note || '')}">
+    <div class="note" id="mv_hint"></div>
+    <div class="actions"><button class="ghost" onclick="closeSheet()">Cancelar</button><button onclick="saveMove()">Remanejar</button></div>`);
+  moveHint();
+}
+function moveHint(){
+  const f = $('#mv_from').value, t = $('#mv_to').value, a = parseMoney($('#mv_amount').value), el = $('#mv_hint');
+  const tips = [];
+  if (f === t) tips.push('<span class="bad">Origem e destino são iguais.</span>');
+  if (f.startsWith('fund:')){ const st = fundState(f.slice(5)); if (a > st.balance) tips.push(`<span class="warn">A caixinha só tem ${brl(st.balance)}; ela vai ficar negativa.</span>`); if (st.reserve) tips.push('🐷 Lembre de transferir também no banco.'); }
+  if (t.startsWith('fund:') && fundsCfg()[t.slice(5)]?.reserve && (f === 'free' || f.startsWith('left:'))) tips.push('🐷 Lembre de transferir esse valor para a caixinha do banco.');
+  if (t.startsWith('cat:')) tips.push('O limite aumenta só no mês escolhido.');
+  if (f.startsWith('left:')) tips.push('O limite dessa categoria diminui nesse mês (a sobra foi usada).');
+  el.innerHTML = tips.join('<br>') || `${moveLabel(f)} → ${moveLabel(t)}`;
+}
+function saveMove(){
+  const from = $('#mv_from').value, to = $('#mv_to').value, amount = parseMoney($('#mv_amount').value);
+  if (amount <= 0) return toast('Informe o valor'); if (from === to) return toast('Escolha origem e destino diferentes');
+  dispatch('move', {id: uid(), from, to, amount, date: today(), ym: $('#mv_ym').value || curYm, note: $('#mv_note').value.trim()});
+  closeSheet(); toast(`↔️ ${brl(amount)}: ${moveLabel(from).replace(/^[^ ]+ /, '')} → ${moveLabel(to).replace(/^[^ ]+ /, '')}`);
+}
+function vMovesList(){
+  const list = (D().moves || []).slice().sort((a, b) => b.date.localeCompare(a.date)).slice(0, 15);
+  if (!list.length) return '';
+  return `<label>Remanejamentos</label>${list.map(m => `<div class="row"><div style="min-width:0"><div class="small">${esc(moveLabel(m.from))} → ${esc(moveLabel(m.to))}</div>
+    <div class="small mute">${fmtDate(m.date)}${m.ym ? ' · ' + monthName(m.ym).split(' ')[0].toLowerCase() : ''}${m.note ? ' · ' + esc(m.note) : ''}</div></div>
+    <span style="white-space:nowrap"><b>${brl(m.amount)}</b> <button class="danger sm" onclick="if(confirm('Desfazer este remanejamento?'))dispatch('delMove',{id:'${m.id}'})">✕</button></span></div>`).join('')}`;
 }
 
 /* ================= limites por categoria ================= */
@@ -1332,19 +1399,29 @@ function splitLine(by){
 }
 function catSpend(ym){ const m = {}; allParts().filter(p => p.ym === ym).forEach(p => m[p.tx.category] = (m[p.tx.category] || 0) + p.amount); return m; }
 /* linha de uma categoria principal: soma os gastos dela + subcategorias; limite = o dela ou a soma dos das subcategorias */
-function catNode(id, sp, b, ym){
+function catNode(id, sp, b, ym, adj = {}){
   if (isFund(id)){ const st = fundState(id, ym); const spent = (sp[id] || 0) + subsOf(id).reduce((a, s) => a + (sp[s.id] || 0), 0);
     return {id, spent, own: spent, limit: 0, pct: null, subs: [], fund: st}; }
   const subs = subsOf(id).map(s => isFund(s.id) ? {id: s.id, spent: sp[s.id] || 0, limit: 0, pct: null, sub: true, fund: fundState(s.id, ym)}
-    : {id: s.id, spent: sp[s.id] || 0, limit: b[s.id] || 0, pct: b[s.id] ? (sp[s.id] || 0) / b[s.id] : null, sub: true});
+    : (lim => ({id: s.id, spent: sp[s.id] || 0, limit: lim, pct: lim ? (sp[s.id] || 0) / lim : null, sub: true, adj: adj[s.id] || 0}))(Math.max(0, (b[s.id] || 0) + (adj[s.id] || 0))));
   const own = sp[id] || 0, spent = own + subs.reduce((a, r) => a + r.spent, 0);
   const counted = own + subs.filter(r => !r.fund).reduce((a, r) => a + r.spent, 0), subLim = subs.reduce((a, r) => a + r.limit, 0);
-  const limit = b[id] || subLim;
-  return {id, spent, counted, own, limit, pct: limit ? counted / limit : null, subs, fromSubs: !b[id] && subLim > 0, hasFund: subs.some(r => r.fund)};
+  const limit = Math.max(0, (b[id] || subLim) + (adj[id] || 0));
+  return {id, spent, counted, own, limit, pct: limit ? counted / limit : null, subs, fromSubs: !b[id] && subLim > 0, hasFund: subs.some(r => r.fund), adj: adj[id] || 0};
+}
+/* ajustes de limite só daquele mês: + reforço (cobrir), − sobra que foi movida */
+function monthAdj(ym){
+  const adj = {};
+  (D().moves || []).filter(m => m.ym === ym).forEach(m => {
+    if (m.to.startsWith('cat:')){ const c = m.to.slice(4); adj[c] = (adj[c] || 0) + m.amount; }
+    if (m.from.startsWith('left:')){ const c = m.from.slice(5); adj[c] = (adj[c] || 0) - m.amount; }
+  });
+  return adj;
 }
 function budgetRows(ym){
   const sp = catSpend(ym), b = D().budgets || {}, known = new Set(D().categories.map(c => c.id));
-  const rows = tops().map(c => catNode(c.id, sp, b, ym)).filter(r => r.spent > 0 || r.limit > 0 || r.fund || r.hasFund);
+  const adj = monthAdj(ym);
+  const rows = tops().map(c => catNode(c.id, sp, b, ym, adj)).filter(r => r.spent > 0 || r.limit > 0 || r.fund || r.hasFund);
   Object.keys(sp).filter(id => !known.has(id)).forEach(id => rows.push({id, spent: sp[id], own: sp[id], limit: 0, pct: null, subs: []}));
   return rows.sort((x, y) => (y.pct ?? -1) - (x.pct ?? -1) || y.spent - x.spent);
 }
@@ -1377,10 +1454,10 @@ function vBudgetAlert(ym){
   const hot = limitNodes(ym).filter(r => r.pct != null && r.pct >= .8).sort((x, y) => y.pct - x.pct);
   const neg = fundNodes(ym).filter(st => st.balance < 0);
   if (!hot.length && !neg.length) return '';
-  if (!hot.length) return `<div class="card" style="border-color:#f59e0b"><h2>♻️ Caixinhas no vermelho</h2>${neg.map(st => `<div class="row" onclick="goCat('${st.cat}')"><span>${catOf(st.cat).icon} ${esc(catLabel(st.cat))}</span><span class="small">${fundLine(st)}</span></div>`).join('')}</div>`;
+  if (!hot.length) return `<div class="card" style="border-color:#f59e0b"><h2>♻️ Caixinhas no vermelho</h2>${neg.map(st => `<div class="row" onclick="goCat('${st.cat}')"><span>${catOf(st.cat).icon} ${esc(catLabel(st.cat))}</span><span class="small">${fundLine(st)} <button class="sm ghost" onclick="event.stopPropagation();openMove({to:'fund:${st.cat}',amount:${-st.balance}})">Cobrir</button></span></div>`).join('')}</div>`;
   return `<div class="card" style="border-color:${hot.some(r => r.pct >= 1) ? 'var(--bad)' : '#f59e0b'}"><h2>⚠️ Atenção aos limites</h2>
-    ${neg.map(st => `<div class="row" onclick="goCat('${st.cat}')"><span>${catOf(st.cat).icon} ${esc(catLabel(st.cat))} ♻️</span><span class="small">${fundLine(st)}</span></div>`).join('')}
-    ${hot.map(r => `<div class="row" onclick="goCat('${r.id}')"><span>${catOf(r.id).icon} ${esc(catLabel(r.id))}</span><span class="${lvl(r.pct)}"><b>${Math.round(r.pct * 100)}%</b> · ${r.pct >= 1 ? 'passou ' + brl(r.spent - r.limit) : 'restam ' + brl(r.limit - r.spent)}</span></div>`).join('')}</div>`;
+    ${neg.map(st => `<div class="row" onclick="goCat('${st.cat}')"><span>${catOf(st.cat).icon} ${esc(catLabel(st.cat))} ♻️</span><span class="small">${fundLine(st)} <button class="sm ghost" onclick="event.stopPropagation();openMove({to:'fund:${st.cat}',amount:${-st.balance}})">Cobrir</button></span></div>`).join('')}
+    ${hot.map(r => `<div class="row" onclick="goCat('${r.id}')"><span>${catOf(r.id).icon} ${esc(catLabel(r.id))}</span><span class="${lvl(r.pct)}"><b>${Math.round(r.pct * 100)}%</b> · ${r.pct >= 1 ? 'passou ' + brl(r.spent - r.limit) : 'restam ' + brl(r.limit - r.spent)}${r.pct >= 1 ? ` <button class="sm ghost" onclick="event.stopPropagation();openMove({to:'cat:${r.id}',amount:${r.spent - r.limit},ym:'${ym}'})">Cobrir</button>` : ''}</span></div>`).join('')}</div>`;
 }
 function vCatCard(ym){
   const rows = budgetRows(ym), pace = monthPace(ym), b = D().budgets || {}, by = catSpendBy(ym);
@@ -1400,7 +1477,8 @@ function vCatCard(ym){
     ${totLim ? `<div class="row" style="padding-top:0"><span class="small mute">Categorias com limite</span><span class="small"><b class="${lvl(totSp / totLim)}">${brl(totSp)}</b> de ${brl(totLim)}</span></div>` : ''}
     ${rows.length ? rows.map(r => catRow(r, pace, by[r.id])).join('') : '<div class="empty">Sem gastos neste mês.</div>'}
     ${pace != null && totLim ? '<div class="small mute" style="margin-top:6px">A marquinha na barra mostra onde vocês deveriam estar hoje para fechar o mês dentro do limite.</div>' : ''}
-    <div class="actions"><button class="ghost" onclick="openBudgets()">${totLim ? 'Ajustar limites' : 'Definir limites'}</button><button class="ghost" onclick="mQ='';openMerchants()">🏷️ Estabelecimentos</button></div></div>`;
+    <div class="actions"><button class="ghost" onclick="openBudgets()">${totLim ? 'Ajustar limites' : 'Definir limites'}</button><button class="ghost" onclick="mQ='';openMerchants()">🏷️ Estabelecimentos</button></div>
+    <div class="actions" style="margin-top:6px"><button class="ghost" onclick="openMove()">↔️ Remanejar</button></div></div>`;
 }
 function goCat(id){ fC = id; fQ = ''; fP = catView; tab = 'extrato'; render(); scrollTo(0, 0); }
 function openBudgets(){
@@ -1447,7 +1525,8 @@ function openCat(id, parentPreset){
         <label>Como funciona o dinheiro</label>
         ${seg('kfmode', [['app', '♻️ Só no app'], ['reserve', '🐷 Reserva de verdade']], f?.reserve ? 'reserve' : 'app')}
         <div class="small mute" style="margin-top:4px">Só no app: o saldo soma o valor do mês automaticamente. Reserva de verdade: o app lembra de guardar todo mês e o saldo é o que vocês confirmarem que guardaram (aparece em Reservas).</div>
-        ${f ? (() => { const st = fundState(id); return `<div class="note" style="margin-top:8px">Saldo hoje: <b class="${st.balance < 0 ? 'bad' : 'ok'}">${brl(st.balance)}</b>${st.recover ? ` · recupera em ~${st.recover} meses` : ''}</div>`; })() : ''}
+        ${f ? (() => { const st = fundState(id); return `<div class="note" style="margin-top:8px">Saldo hoje: <b class="${st.balance < 0 ? 'bad' : 'ok'}">${brl(st.balance)}</b>${st.recover ? ` · recupera em ~${st.recover} meses` : ''}
+          <div class="actions"><button class="ghost sm" onclick="openMove({from:'fund:${id}'})">↔️ Tirar desta caixinha</button><button class="ghost sm" onclick="openMove({to:'fund:${id}'})">↔️ Reforçar</button></div></div>`; })() : ''}
       </div>`; })()}
     ${id && used && others.length ? `<label>Ao apagar, mover o que está nela para</label>
       <select id="k_move">${others.map(x => `<option value="${esc(x.id)}" ${x.id === 'outros' ? 'selected' : ''}>${esc(x.icon)} ${esc(x.name)}</option>`).join('')}</select>
