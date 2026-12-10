@@ -127,7 +127,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.10-8';
+const APP_VERSION = '2026.12.10-9';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -697,7 +697,7 @@ function openTx(id, preset){
     ${id ? '' : kindSeg('tx')}
     ${id || src ? '' : `<div style="text-align:right;margin:-4px 0 8px"><a href="#" onclick="closeSheet();openAI();return false" style="color:var(--pri);font-size:13px">🤖 Organizar prints com IA</a> · <a href="#" onclick="closeSheet();pickImport();return false" style="color:var(--pri);font-size:13px">📄 Importar fatura</a></div>`}
     ${!id && !src ? `<div class="seg" style="margin-bottom:10px"><button type="button" class="chip" onclick="pasteNotif()">📋 Colar</button><button type="button" class="chip" onclick="takePhoto()">📸 Foto</button><button type="button" class="chip" onclick="pickPrint()">🖼️ Print</button></div>` : ''}
-    ${src ? `<div class="note" style="margin:0 0 10px">✨ Preenchido a partir ${src === 'print' ? 'do print' : src === 'link' ? 'da automação' : src === 'notif' ? 'da notificação do banco' : 'da notificação'}. Confira e toque em Salvar.</div>` : ''}
+    ${src ? `<div class="note" style="margin:0 0 10px">✨ Preenchido a partir ${src === 'print' ? 'do print' : src === 'foto' ? 'da foto (IA)' : src === 'link' ? 'da automação' : src === 'notif' ? 'da notificação do banco' : 'da notificação'}. Confira e toque em Salvar.</div>` : ''}
     ${preset?._warn ? `<div class="note" style="margin:0 0 10px;color:var(--bad)">${preset._warn}</div>` : ''}
     ${preset?._raw ? `<details style="margin:0 0 10px"><summary class="small mute" style="cursor:pointer">Ver notificação original</summary><div class="note" style="white-space:pre-wrap;margin-top:6px">${esc(preset._raw)}</div></details>` : ''}
     <input class="money" id="f_amount" inputmode="decimal" placeholder="R$ 0,00" value="${centsToInput(t.amount)}">
@@ -1300,6 +1300,7 @@ Regras:
 - Categoria: escolha exatamente um nome desta lista: ${cats}.
 - Quem pagou: ${A} ou ${B} (deixe vazio se não der para saber).
 - De quem é: "Casa" para gastos da casa (${casa}); "${A}" ou "${B}" para gastos pessoais.
+- Se a foto mostrar só um produto ou objeto (sem comprovante), crie UMA linha com o nome do produto como Descrição, a categoria provável e o Valor da etiqueta de preço; se não houver preço visível, deixe o Valor vazio.
 - Não invente gastos. Ignore saldos, limites, propagandas e pagamento de fatura.`;
 }
 function openAI(){
@@ -1374,6 +1375,14 @@ async function runGemini(files){
     if (!out){ $('#aiMsg').innerHTML = `Não deu certo: ${esc(lastErr)}<div class="actions"><button class="ghost" onclick="openAI()">Usar modo manual</button></div>`; return; }
     const csv = cleanAIText(out);
     if (!/data\s*;\s*descri/i.test(csv)){ $('#aiMsg').textContent = 'A IA não devolveu a tabela. Tente de novo ou use o modo manual.'; return; }
+    const rows = csvParse(csv), hd = (rows[0] || []).map(normTxt), col = re => hd.findIndex(h => re.test(h)), data = rows.slice(1);
+    const vOf = r => csvMoney(r[col(/^valor/)]);
+    if (!data.length){ closeSheet(); toast('A IA não achou nenhum gasto na foto. Preencha à mão.'); return openTx(null); }
+    if (data.length === 1 && !(vOf(data[0]) > 0)){            // foto de um produto sem preço: abre o lançamento já com nome e categoria
+      const r = data[0];
+      closeSheet(); toast('Digite o valor e salve');
+      return openTx(null, {desc: (r[col(/^descri/)] || '').trim() || undefined, category: catByName(r[col(/^categ/)]) || undefined, date: csvDate(r[col(/^data/)]) || undefined, amount: undefined, _src: 'foto'});
+    }
     closeSheet(); readImport('IA ' + today(), csv);
   }catch(e){ console.error(e); $('#aiMsg') && ($('#aiMsg').textContent = 'Erro: ' + e.message + ' (precisa de internet)'); }
 }
@@ -1952,7 +1961,7 @@ async function readPrint(file){
     closeSheet(); fillFromText(data.text, true);
   }catch(e){ console.error(e); closeSheet(); toast('Não consegui ler o print (precisa de internet)'); }
 }
-function pickPrint(){ const i = document.createElement('input'); i.type = 'file'; i.accept = 'image/*'; i.onchange = () => readPrint(i.files[0]); i.click(); }
+function pickPrint(){ const i = document.createElement('input'); i.type = 'file'; i.accept = 'image/*'; i.onchange = () => { const f = i.files[0]; if (!f) return; localStorage.getItem('geminiKey') ? runGemini([f]) : readPrint(f); }; i.click(); }
 
 /* Links vindos de atalhos/automação/compartilhar:  ?valor=45,90&desc=Padaria&cartao=1234  ou  ?texto=<notificação>  (&auto=1 salva direto) */
 async function handleIncoming(){
