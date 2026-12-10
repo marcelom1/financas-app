@@ -68,6 +68,7 @@ input.money{font-size:28px;font-weight:700;text-align:center}
 .chip{background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:99px;padding:7px 12px;font-weight:500;font-size:14px}
 .chip.on{background:var(--pri2);border-color:var(--pri);color:var(--ink)}
 .seg{display:flex;gap:6px}.seg .chip{flex:1;border-radius:10px;text-align:center}
+.viewsw .chip{font-size:12px;padding:5px 6px}
 details.aj>summary{list-style:none;cursor:pointer;display:flex;justify-content:space-between;align-items:center}
 details.aj>summary::-webkit-details-marker{display:none}
 details.aj>summary::after{content:'›';font-size:22px;color:var(--mute);transition:transform .2s}
@@ -133,7 +134,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.10-14';
+const APP_VERSION = '2026.12.10-15';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -357,25 +358,33 @@ function shares(split, ym, amount){
   const ra = split === 'half' ? .5 : ratioA(ym); const a = Math.round(amount * ra); return {a, b: amount - a};
 }
 /* Quebra cada lançamento em parcelas, cada uma no mês em que cai a fatura (cartão) ou no mês da data. */
-function parts(tx){
+/* Em que mês cada gasto conta:
+   'fatura' = cartão no mês do vencimento (o que sai da conta);  'compra' = no mês em que a compra foi feita (para se controlar).
+   Escolha de visualização deste celular. Acerto, faturas e lembretes usam sempre 'fatura'. */
+let monthView = localStorage.getItem('monthView') === 'compra' ? 'compra' : 'fatura';
+function setMonthView(v){ monthView = v; try{ localStorage.setItem('monthView', v); }catch(e){} render(); toast(v === 'compra' ? 'Contando pelo dia da compra' : 'Contando pelo vencimento da fatura'); }
+function parts(tx, mode = monthView){
   const card = tx.card && D().cards.find(c => c.id === tx.card);
-  let start = ymOf(tx.date);
+  const bought = ymOf(tx.date);
+  let start = bought;
   if (card){
     if (Number(tx.date.slice(8)) >= Number(card.closingDay)) start = addMonths(start, 1);   // passou do fechamento: próxima fatura
     if (Number(card.dueDay) <= Number(card.closingDay)) start = addMonths(start, 1);        // vence no mês seguinte ao fechamento
   }
+  const shift = monthsBetween(bought, start);                                                // meses entre a compra e a 1ª fatura
   if (tx.startYm) start = tx.startYm;   // importado da fatura: mês exato da 1ª parcela
+  if (mode === 'compra') start = addMonths(start, -shift);
   const n = Math.max(1, tx.installments || 1), each = Math.floor(tx.amount / n), rest = tx.amount - each * n;
   return Array.from({length: n}, (_, i) => {
     const amount = each + (i === 0 ? rest : 0), ym = addMonths(start, i);
     return {tx, i: i + 1, n, ym, amount, ...shares(tx.split, ym, amount)};
   });
 }
-const allParts = () => D().tx.flatMap(parts);
+const allParts = mode => D().tx.flatMap(t => parts(t, mode));
 /* saldo > 0 => B deve para A ; saldo < 0 => A deve para B. Conta só parcelas até o mês atual. */
 function balance(){
   const now = ymOf(today()), from = (D().settings || {}).trackFrom || '0000-00'; let bal = 0;   // acerto conta a partir de quando começaram a usar o app
-  for (const p of allParts()) if (p.ym <= now && p.ym >= from){ bal += paidBy(p).a - p.a; }
+  for (const p of allParts('fatura')) if (p.ym <= now && p.ym >= from){ bal += paidBy(p).a - p.a; }
   for (const s of D().settlements) bal += s.from === 'a' ? s.amount : -s.amount;
   return bal;
 }
@@ -402,7 +411,11 @@ function paidBy(p){
 
 /* ================= telas ================= */
 let tab = 'home', curYm = ymOf(today());
-function monthNav(){ return `<div class="month"><button class="iconbtn" onclick="curYm=addMonths(curYm,-1);render()">‹</button><b>${monthName(curYm)}</b><button class="iconbtn" onclick="curYm=addMonths(curYm,1);render()">›</button></div>`; }
+function monthNav(fixedView){
+  const sw = fixedView ? `<div class="small mute" style="text-align:center;margin:-8px 0 12px">Faturas sempre pelo mês do vencimento</div>`
+    : D().cards.length ? `<div class="seg viewsw" style="margin:-6px auto 12px;max-width:300px"><button class="chip ${monthView === 'compra' ? 'on' : ''}" onclick="setMonthView('compra')">🛒 Dia da compra</button><button class="chip ${monthView === 'fatura' ? 'on' : ''}" onclick="setMonthView('fatura')">💳 Vencimento</button></div>` : '';
+  return `<div class="month"><button class="iconbtn" onclick="curYm=addMonths(curYm,-1);render()">‹</button><b>${monthName(curYm)}</b><button class="iconbtn" onclick="curYm=addMonths(curYm,1);render()">›</button></div>` + sw;
+}
 
 function render(){
   if (BG) return;
@@ -521,9 +534,9 @@ function vExtrato(){
 }
 
 function vCartoes(){
-  const d = D(), all = allParts();
+  const d = D(), all = allParts('fatura');
   if (!d.cards.length) return `<div class="card"><h2>Cartões</h2><div class="empty">Nenhum cartão cadastrado.</div><div class="actions"><button onclick="openCard()">Adicionar cartão</button></div></div>`;
-  return monthNav() + d.cards.map(c => {
+  return monthNav(true) + d.cards.map(c => {
     const ps = all.filter(p => p.tx.card === c.id && p.ym === curYm), tot = ps.reduce((s, p) => s + p.amount, 0);
     const fut = all.filter(p => p.tx.card === c.id && p.ym > curYm).reduce((s, p) => s + p.amount, 0);
     return `<div class="card"><h2><span class="dot ${c.owner}"></span>${esc(c.name)} · ${esc(pname(c.owner))}</h2>
@@ -895,7 +908,7 @@ function saveSaving(sign){
 const remMode = () => localStorage.getItem('remind') || 'mine';     // mine | all | off
 function dueDate(ym, day){ const [y, m] = ym.split('-').map(Number); const last = new Date(y, m, 0).getDate(); return `${ym}-${String(Math.min(day, last)).padStart(2, '0')}`; }
 function upcomingDues(){
-  const d = D(), me = cfg.me || 'a', mode = remMode(), out = [], all = allParts(), now = ymOf(today());
+  const d = D(), me = cfg.me || 'a', mode = remMode(), out = [], all = allParts('fatura'), now = ymOf(today());
   for (const ym of [now, addMonths(now, 1)]){
     const paid = new Set(d.tx.filter(t => t.fixedId && t.fixedYm === ym).map(t => t.fixedId));
     d.fixed.filter(f => f.active !== false && f.start <= ym && !paid.has(f.id) && (mode === 'all' || (f.payer || 'a') === me))
