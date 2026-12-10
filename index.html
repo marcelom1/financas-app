@@ -121,7 +121,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.09-25';
+const APP_VERSION = '2026.12.09-26';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -179,6 +179,7 @@ function applyOp(d, op){
     case 'delCat': {
       const to = p.moveTo || 'outros', mv = x => x === p.id ? to : x;
       del('categories', p.id);
+      d.categories = d.categories.map(c => c.parent === p.id ? (({parent, ...rest}) => rest)(c) : c);
       d.tx = d.tx.map(t => t.category === p.id ? {...t, category: to} : t);
       d.fixed = d.fixed.map(f => f.category === p.id ? {...f, category: to} : f);
       d.merchants = Object.fromEntries(Object.entries(d.merchants || {}).map(([k, m]) => [k, {...m, category: mv(m.category)}]));
@@ -331,6 +332,17 @@ function balance(){
   for (const s of D().settlements) bal += s.from === 'a' ? s.amount : -s.amount;
   return bal;
 }
+/* subcategorias: uma categoria com "parent" fica dentro de outra (só 1 nível) */
+const catById = id => D().categories.find(c => c.id === id);
+const topCat = id => { const c = catById(id); return c && c.parent && catById(c.parent) ? c.parent : id; };
+const subsOf = id => D().categories.filter(c => c.parent === id);
+const tops = () => D().categories.filter(c => !c.parent || !catById(c.parent));
+const inCat = (catId, filterId) => catId === filterId || topCat(catId) === filterId;
+function catLabel(id){ const c = catById(id); if (c && c.parent){ const p = catById(c.parent); if (p) return `${p.name} › ${c.name}`; } return c ? c.name : 'Outros'; }
+function catOptions(cur, withEmpty){
+  return (withEmpty ? `<option value="">${withEmpty}</option>` : '') + tops().map(c => `<option value="${esc(c.id)}" ${c.id === cur ? 'selected' : ''}>${esc(c.icon)} ${esc(c.name)}</option>` +
+    subsOf(c.id).map(s => `<option value="${esc(s.id)}" ${s.id === cur ? 'selected' : ''}>&nbsp;&nbsp;&nbsp;↳ ${esc(s.icon)} ${esc(s.name)}</option>`).join('')).join('');
+}
 const catOf = id => { const c = D().categories.find(c => c.id === id) || {icon:'📦', name:'Outros'}; return {...c, icon: esc(c.icon)}; };
 const pname = k => D().people[k]?.name || k;
 
@@ -409,7 +421,7 @@ function txRow(p){
 let fQ = '', fP = '', fC = '';
 function txList(){
   const q = fQ.toLowerCase();
-  const ps = allParts().filter(p => p.ym === curYm && (!fP || p.tx.payer === fP) && (!fC || p.tx.category === fC) &&
+  const ps = allParts().filter(p => p.ym === curYm && (!fP || p.tx.payer === fP) && (!fC || inCat(p.tx.category, fC)) &&
     (!q || (p.tx.desc || '').toLowerCase().includes(q) || catOf(p.tx.category).name.toLowerCase().includes(q))).sort((x, y) => y.tx.date.localeCompare(x.tx.date));
   const tot = ps.reduce((s, p) => s + p.amount, 0);
   return `<div class="row" style="padding-top:0"><span class="small mute">${ps.length} lançamento(s)</span><b>${brl(tot)}</b></div>` +
@@ -425,8 +437,8 @@ function vExtrato(){
   return tabs + monthNav() + `<div class="card"><div class="row" style="padding:0 0 8px"><h2 style="margin:0">Lançamentos</h2><button class="ghost sm" onclick="pickImport()">📄 Importar fatura</button></div>
     <input id="fq" placeholder="🔎 Buscar descrição ou categoria" value="${esc(fQ)}" oninput="fQ=this.value;$('#txList').innerHTML=txList()" style="margin-bottom:8px">
     <div class="seg" style="margin-bottom:8px">${[['', 'Todos'], ['a', esc(pname('a'))], ['b', esc(pname('b'))]].map(([v, l]) => `<button class="chip ${fP === v ? 'on' : ''}" onclick="setFP('${v}')">${l}</button>`).join('')}</div>
-    <select onchange="fC=this.value;render()" style="margin-bottom:8px"><option value="">Todas as categorias</option>${D().categories.map(c => `<option value="${esc(c.id)}" ${fC === c.id ? 'selected' : ''}>${esc(c.icon)} ${esc(c.name)}</option>`).join('')}</select>
-    ${fC && (D().budgets || {})[fC] ? (() => { const r = budgetRows(curYm).find(x => x.id === fC) || {id: fC, spent: 0, limit: D().budgets[fC], pct: 0}; return `<div style="margin-bottom:8px">${catRow(r, monthPace(curYm)).replace(/onclick="[^"]*"/, '')}</div>`; })() : ''}
+    <select onchange="fC=this.value;render()" style="margin-bottom:8px">${catOptions(fC, 'Todas as categorias')}</select>
+    ${fC ? (() => { const r = limitNodes(curYm).find(x => x.id === fC); return r ? `<div style="margin-bottom:8px">${catRow({...r, subs: []}, monthPace(curYm)).replace(/onclick="[^"]*"/, '')}</div>` : ''; })() : ''}
     <div id="txList">${txList()}</div>
     <div class="small mute" style="margin-top:8px">Compras no cartão aparecem no mês da fatura.</div></div>
   ${vExtrasCard(curYm)}
@@ -490,7 +502,9 @@ function vAjustes(){
     <div>${merchantList().length} empresa(s) conhecida(s)${unclassified().length ? ` · <span class="warn">${unclassified().length} sem categoria</span>` : ''}</div>
     <div class="actions"><button class="ghost" onclick="openMerchants()">Ver e classificar</button></div></div>
   <div class="card"><h2>Categorias e limites</h2>
-    ${d.categories.map(c => `<div class="row" onclick="openCat('${c.id}')"><span>${esc(c.icon)} ${esc(c.name)}</span><span class="small mute">${(d.budgets || {})[c.id] ? 'limite ' + brl(d.budgets[c.id]) : 'sem limite'} ›</span></div>`).join('')}
+    ${tops().map(c => { const b = d.budgets || {}, sum = subsOf(c.id).reduce((a, s) => a + (b[s.id] || 0), 0);
+      return `<div class="row" onclick="openCat('${c.id}')"><span>${esc(c.icon)} ${esc(c.name)}</span><span class="small mute">${b[c.id] ? 'limite ' + brl(b[c.id]) : sum ? 'soma ' + brl(sum) : 'sem limite'} ›</span></div>` +
+        subsOf(c.id).map(sc => `<div class="row" style="padding-left:22px" onclick="openCat('${sc.id}')"><span class="small">↳ ${esc(sc.icon)} ${esc(sc.name)}</span><span class="small mute">${b[sc.id] ? brl(b[sc.id]) : 'sem limite'} ›</span></div>`).join(''); }).join('')}
     <div class="actions"><button class="ghost" onclick="openCat()">+ Categoria</button><button class="ghost" onclick="openBudgets()">Editar limites</button></div></div>
   <div class="card" style="border-color:var(--bad)"><h2>Apagar dados</h2>
     <div class="small mute">Para limpar os testes ou começar do zero. Vale para os dois celulares.</div>
@@ -553,30 +567,52 @@ function openSheet(html){ $('#sheetBody').innerHTML = html; $('#sheet').classLis
 function closeSheet(){ $('#sheet').classList.remove('open'); }
 function chips(name, opts, val){ return `<div class="chips" data-name="${name}">${opts.map(([v, l]) => `<button type="button" class="chip ${v === val ? 'on' : ''}" data-v="${v}" onclick="pick(this)">${l}</button>`).join('')}</div>`; }
 function seg(name, opts, val){ return chips(name, opts, val).replace('class="chips"', 'class="seg"'); }
-function pick(el){ el.parentNode.querySelectorAll('.chip').forEach(c => c.classList.remove('on')); el.classList.add('on'); el.parentNode.dispatchEvent(new Event('change')); }
+function pick(el){
+  el.parentNode.querySelectorAll('.chip').forEach(c => c.classList.remove('on')); el.classList.add('on');
+  const nm = el.parentNode.dataset.name, cs = nm && document.getElementById('cs_' + nm);
+  if (cs) cs.innerHTML = subRow(nm, el.dataset.v, '');                       // trocou a categoria: mostra as subcategorias dela
+  el.parentNode.dispatchEvent(new Event('change'));
+}
 
 /* categorias com opção de criar uma nova na hora */
 function catChips(name, cur){
-  const base = chips(name, D().categories.map(c => [c.id, esc(c.icon) + ' ' + esc(c.name)]), cur);
-  return `<div id="cc_${name}">${base.slice(0, -6)}<button type="button" class="chip" style="border-style:dashed" onclick="newCatInline('${name}')">➕ Nova</button></div></div>
-    <div id="nc_${name}" style="display:none;gap:6px;margin-top:8px;align-items:center">
-      <input id="nci_${name}" value="🏷️" style="width:58px;text-align:center;font-size:20px;padding:9px 4px">
+  const top = cur ? topCat(cur) : cur;
+  const base = chips(name, tops().map(c => [c.id, esc(c.icon) + ' ' + esc(c.name)]), top);
+  return `<div id="cc_${name}">${base.slice(0, -6)}<button type="button" class="chip" style="border-style:dashed" onclick="newCatInline('${name}')">➕ Nova</button></div><div id="cs_${name}">${subRow(name, top, cur)}</div></div>
+    <div id="nc_${name}" style="display:none;margin-top:8px">
+      <div style="display:flex;gap:6px;align-items:center"><input id="nci_${name}" value="🏷️" style="width:58px;text-align:center;font-size:20px;padding:9px 4px">
       <input id="ncn_${name}" placeholder="Nome da nova categoria" style="flex:1" onkeydown="if(event.key==='Enter')createCatInline('${name}')">
-      <button type="button" class="sm" onclick="createCatInline('${name}')">Criar</button></div>`;
+      <button type="button" class="sm" onclick="createCatInline('${name}')">Criar</button></div>
+      <select id="ncp_${name}" style="margin-top:6px;font-size:14px;padding:8px"></select></div>`;
 }
-function newCatInline(name){ const f = $('#nc_' + name); f.style.display = 'flex'; $('#ncn_' + name).focus(); }
+function subRow(name, top, cur){
+  const subs = top ? subsOf(top) : []; if (!subs.length) return '';
+  return `<div class="small mute" style="margin:10px 0 6px">Subcategoria de ${esc(catById(top)?.name || '')}</div>` +
+    chips(name + '_sub', [['', 'Geral'], ...subs.map(s => [s.id, esc(s.icon) + ' ' + esc(s.name)])], cur && cur !== top ? cur : '');
+}
+function newCatInline(name){
+  const f = $('#nc_' + name); f.style.display = 'block';
+  const top = document.querySelector(`[data-name="${name}"] .chip.on`)?.dataset.v || '';
+  $('#ncp_' + name).innerHTML = `<option value="">Categoria principal</option>` + tops().map(c => `<option value="${esc(c.id)}" ${c.id === top && subsOf(top).length ? 'selected' : ''}>Dentro de ${esc(c.icon)} ${esc(c.name)}</option>`).join('');
+  $('#ncn_' + name).focus();
+}
 function createCatInline(name){
   const nm = $('#ncn_' + name).value.trim(); if (!nm) return toast('Digite o nome da categoria');
   const same = D().categories.find(c => c.name.toLowerCase() === nm.toLowerCase());
   const id = same ? same.id : uid();
-  if (!same) dispatch('cat', {id, name: nm, icon: $('#nci_' + name).value.trim() || '🏷️'});
+  const parent = $('#ncp_' + name)?.value || '';
+  if (!same) dispatch('cat', {id, name: nm, icon: $('#nci_' + name).value.trim() || '🏷️', ...(parent ? {parent} : {})});
   $('#cc_' + name).outerHTML = catChips(name, id).split('<div id="nc_')[0];
   $('#nc_' + name).style.display = 'none'; $('#ncn_' + name).value = '';
   toast(same ? 'Essa categoria já existia, selecionei ela' : `Categoria "${nm}" criada`);
 }
 
-function setChip(name, v){ const el = document.querySelector(`[data-name="${name}"] .chip[data-v="${v}"]`); if (el) pick(el); }
-const val = name => document.querySelector(`[data-name="${name}"] .chip.on`)?.dataset.v;
+function setChip(name, v){
+  const c = document.getElementById('cs_' + name) && view && catById(v);
+  if (c && c.parent && catById(c.parent)){ setChip(name, c.parent); return setChip(name + '_sub', v); }
+  const el = document.querySelector(`[data-name="${name}"] .chip[data-v="${v}"]`); if (el) pick(el);
+}
+const val = name => { const sub = document.querySelector(`[data-name="${name}_sub"] .chip.on`)?.dataset.v; return sub || document.querySelector(`[data-name="${name}"] .chip.on`)?.dataset.v; };
 const splitOpts = () => [['prop','Proporcional'],['half','Meio a meio'],['a','Só ' + esc(pname('a'))],['b','Só ' + esc(pname('b'))]];
 const whoOpts = () => [['a', esc(pname('a'))], ['b', esc(pname('b'))]];
 
@@ -786,10 +822,10 @@ function monthStats(ym){
   const ps = allParts().filter(p => p.ym === ym), d = D();
   const sum = f => ps.filter(f).reduce((s, p) => s + p.amount, 0);
   const tot = sum(() => true), sa = ps.reduce((s, p) => s + p.a, 0), sb = tot - sa;
-  const cats = {}; ps.forEach(p => cats[p.tx.category] = (cats[p.tx.category] || 0) + p.amount);
+  const cats = {}; ps.forEach(p => { const k = topCat(p.tx.category); cats[k] = (cats[k] || 0) + p.amount; });
   const saved = k => d.savings.filter(x => ymOf(x.date) === ym && x.owner === k).reduce((s, x) => s + x.amount, 0);
   const big = ps.slice().sort((x, y) => y.amount - x.amount)[0];
-  const catsBy = {}; ps.forEach(p => { const c = catsBy[p.tx.category] = catsBy[p.tx.category] || {a: 0, b: 0}; c[p.tx.payer] += p.amount; });
+  const catsBy = {}; ps.forEach(p => { const k = topCat(p.tx.category), c = catsBy[k] = catsBy[k] || {a: 0, b: 0}; c[p.tx.payer] += p.amount; });
   return {ym, n: ps.length, tot, sa, sb, ia: totalIncome('a', ym), ib: totalIncome('b', ym), xa: extrasFor('a', ym), xb: extrasFor('b', ym), catsBy, cats, big,
     paidA: sum(p => p.tx.payer === 'a'), paidB: sum(p => p.tx.payer === 'b'), savA: saved('a'), savB: saved('b'), savJ: saved('joint')};
 }
@@ -797,7 +833,7 @@ const pctChange = (a, b) => b ? Math.round((a - b) / b * 100) : null;
 function openClosing(ym){
   const m = monthStats(ym), p = monthStats(addMonths(ym, -1)), b = D().budgets || {};
   const ch = pctChange(m.tot, p.tot), name = monthName(ym);
-  const over = Object.entries(b).filter(([id, lim]) => (m.cats[id] || 0) > lim);
+  const over = limitNodes(ym).filter(r => r.spent > r.limit).map(r => [r.id, r.limit, r.spent]);
   const catList = Object.entries(m.cats).sort((x, y) => y[1] - x[1]);
   const person = (k, inc, part, sav, paid) => `<div class="tile"><div class="small mute"><span class="dot ${k}"></span>${esc(pname(k))}</div>
     <div class="small">Renda <b>${brl(inc)}</b>${(k === 'a' ? m.xa : m.xb) ? ` <span class="ok">(+${brl(k === 'a' ? m.xa : m.xb)} extra)</span>` : ''}</div><div class="small">Parte nos gastos <b>${brl(part)}</b></div><div class="small">Pagou <b>${brl(paid)}</b></div>
@@ -810,7 +846,7 @@ function openClosing(ym){
     ${m.savJ ? `<div class="small" style="margin-top:8px">💑 Reserva do casal: <b class="ok">${brl(m.savJ)}</b></div>` : ''}
     <label>Acerto entre vocês (hoje)</label>
     <div>${bal === 0 ? '<span class="ok">Tudo acertado 🎉</span>' : `<b>${esc(pname(bal > 0 ? 'b' : 'a'))}</b> deve <b>${brl(Math.abs(bal))}</b> para <b>${esc(pname(bal > 0 ? 'a' : 'b'))}</b>`}</div>
-    ${over.length ? `<label>Limites estourados</label>${over.map(([id, lim]) => `<div class="row"><span>${catOf(id).icon} ${esc(catOf(id).name)}</span><span class="bad">${brl(m.cats[id])} de ${brl(lim)} (+${brl(m.cats[id] - lim)})</span></div>`).join('')}`
+    ${over.length ? `<label>Limites estourados</label>${over.map(([id, lim, sp]) => `<div class="row"><span>${catOf(id).icon} ${esc(catLabel(id))}</span><span class="bad">${brl(sp)} de ${brl(lim)} (+${brl(sp - lim)})</span></div>`).join('')}`
       : Object.keys(b).length ? '<label>Limites</label><div class="ok">Todas as categorias ficaram dentro do limite ✅</div>' : ''}
     <label>Por categoria (comparado ao mês anterior)</label>
     ${catList.length ? catList.map(([id, v]) => { const c = pctChange(v, p.cats[id] || 0);
@@ -1114,7 +1150,7 @@ function impClassify(){
 function openImportSheet(){
   const I = window._imp, items = I.items, fins = Object.keys(I.cardMap);
   const groups = [['new', '🆕 Novos'], ['dup', '🔁 Parecem já lançados'], ['skip', '⏭️ Ignorados']];
-  const catOpts = cur => D().categories.map(c => `<option value="${esc(c.id)}" ${c.id === cur ? 'selected' : ''}>${esc(c.icon)} ${esc(c.name)}</option>`).join('');
+  const catOpts = cur => catOptions(cur);
   const row = x => `<div class="row" style="align-items:flex-start;gap:10px">
       ${x.status === 'skip' ? '<span style="width:22px"></span>' : `<input type="checkbox" style="width:22px;height:22px;margin-top:2px" ${I.sel[x.i] ? 'checked' : ''} onchange="window._imp.sel[${x.i}]=this.checked;impTotal()">`}
       <div style="flex:1;min-width:0"><div>${esc(x.desc)}${x.n > 1 ? ` <span class="small mute">${x.k}/${x.n}</span>` : ''}</div>
@@ -1231,34 +1267,53 @@ function saveMerchant(key){
 
 /* ================= limites por categoria ================= */
 let catView = '';
-function catSpendBy(ym){ const m = {}; allParts().filter(p => p.ym === ym).forEach(p => { const c = m[p.tx.category] = m[p.tx.category] || {a: 0, b: 0}; c[p.tx.payer] += p.amount; }); return m; }
+function catSpendBy(ym){ const m = {}; allParts().filter(p => p.ym === ym).forEach(p => { const k = topCat(p.tx.category), c = m[k] = m[k] || {a: 0, b: 0}; c[p.tx.payer] += p.amount; }); return m; }
+function subSpendBy(ym){ const m = {}; allParts().filter(p => p.ym === ym).forEach(p => { const c = m[p.tx.category] = m[p.tx.category] || {a: 0, b: 0}; c[p.tx.payer] += p.amount; }); return m; }
 function splitLine(by){
   const t = by.a + by.b; if (!t) return '';
   return `<div class="split" style="height:5px;margin:5px 0 2px"><i style="width:${by.a / t * 100}%"></i><i style="width:${by.b / t * 100}%"></i></div>
     <div class="small mute"><span class="dot a"></span>${esc(pname('a'))} ${brl(by.a)} · <span class="dot b"></span>${esc(pname('b'))} ${brl(by.b)}</div>`;
 }
 function catSpend(ym){ const m = {}; allParts().filter(p => p.ym === ym).forEach(p => m[p.tx.category] = (m[p.tx.category] || 0) + p.amount); return m; }
-function budgetRows(ym){
-  const sp = catSpend(ym), b = D().budgets || {};
-  const ids = [...new Set([...Object.keys(sp), ...Object.keys(b).filter(k => b[k] > 0)])];
-  return ids.map(id => ({id, spent: sp[id] || 0, limit: b[id] || 0, pct: b[id] ? (sp[id] || 0) / b[id] : null}))
-    .sort((x, y) => (y.pct ?? -1) - (x.pct ?? -1) || y.spent - x.spent);
+/* linha de uma categoria principal: soma os gastos dela + subcategorias; limite = o dela ou a soma dos das subcategorias */
+function catNode(id, sp, b){
+  const subs = subsOf(id).map(s => ({id: s.id, spent: sp[s.id] || 0, limit: b[s.id] || 0, pct: b[s.id] ? (sp[s.id] || 0) / b[s.id] : null, sub: true}));
+  const own = sp[id] || 0, spent = own + subs.reduce((a, r) => a + r.spent, 0), subLim = subs.reduce((a, r) => a + r.limit, 0);
+  const limit = b[id] || subLim;
+  return {id, spent, own, limit, pct: limit ? spent / limit : null, subs, fromSubs: !b[id] && subLim > 0};
 }
+function budgetRows(ym){
+  const sp = catSpend(ym), b = D().budgets || {}, known = new Set(D().categories.map(c => c.id));
+  const rows = tops().map(c => catNode(c.id, sp, b)).filter(r => r.spent > 0 || r.limit > 0);
+  Object.keys(sp).filter(id => !known.has(id)).forEach(id => rows.push({id, spent: sp[id], own: sp[id], limit: 0, pct: null, subs: []}));
+  return rows.sort((x, y) => (y.pct ?? -1) - (x.pct ?? -1) || y.spent - x.spent);
+}
+/* tudo que tem limite (principais e subcategorias), para alertas e fechamento */
+function limitNodes(ym){ const out = []; budgetRows(ym).forEach(r => { if (r.limit) out.push(r); r.subs.forEach(s => { if (s.limit) out.push(s); }); }); return out; }
+let catOpen = new Set();
 const lvl = pct => pct == null ? '' : pct >= 1 ? 'bad' : pct >= .8 ? 'warn' : '';
 function monthPace(ym){ const now = today(); if (ymOf(now) !== ym) return null; const [y, m] = ym.split('-').map(Number); return Number(now.slice(8)) / new Date(y, m, 0).getDate(); }
-function catRow(r, pace, by){
-  const c = catOf(r.id), maxBar = r.limit ? 1 : null;
-  const w = r.limit ? Math.min(r.pct, 1) * 100 : 100;
-  const info = r.limit ? (r.pct >= 1 ? `<span class="bad">passou ${brl(r.spent - r.limit)}</span>` : `restam ${brl(r.limit - r.spent)}`) + ` · ${Math.round(r.pct * 100)}% de ${brl(r.limit)}` : 'sem limite';
-  return `<div class="catrow" onclick="goCat('${r.id}')"><div class="row" style="padding:0"><span>${c.icon} ${esc(c.name)}</span><b class="${lvl(r.pct)}">${brl(r.spent)}</b></div>
+function catRow(r, pace, by, subBy){
+  const c = catOf(r.id), w = r.limit ? Math.min(r.pct, 1) * 100 : 100;
+  const info = r.limit ? (r.pct >= 1 ? `<span class="bad">passou ${brl(r.spent - r.limit)}</span>` : `restam ${brl(r.limit - r.spent)}`) + ` · ${Math.round(r.pct * 100)}% de ${brl(r.limit)}${r.fromSubs ? ' (soma das subcategorias)' : ''}` : 'sem limite';
+  const subs = (r.subs || []).filter(s => s.spent > 0 || s.limit > 0), open = catOpen.has(r.id);
+  const head = `<div class="row" style="padding:0"><span>${c.icon} ${esc(c.name)}${subs.length ? ` <span class="small mute">${open ? '▾' : '▸'} ${subs.length}</span>` : ''}</span><b class="${lvl(r.pct)}">${brl(r.spent)}</b></div>
     ${r.limit ? `<div class="bar"><i class="${lvl(r.pct)}" style="width:${w}%"></i>${pace != null ? `<b style="left:${pace * 100}%"></b>` : ''}</div>` : ''}
-    <div class="small mute" style="margin-top:3px">${info}</div>${by ? splitLine(by) : ''}</div>`;
+    <div class="small mute" style="margin-top:3px">${info}</div>${by ? splitLine(by) : ''}`;
+  if (!subs.length) return `<div class="catrow" onclick="goCat('${r.id}')">${head}</div>`;
+  return `<div class="catrow"><div onclick="catOpen.has('${r.id}')?catOpen.delete('${r.id}'):catOpen.add('${r.id}');render()">${head}</div>
+    ${open ? `<div style="margin:8px 0 0 14px;border-left:2px solid var(--line);padding-left:10px">
+      ${subs.sort((x, y) => (y.pct ?? -1) - (x.pct ?? -1) || y.spent - x.spent).map(sr => { const sc = catOf(sr.id), sw = sr.limit ? Math.min(sr.pct, 1) * 100 : 0;
+        return `<div style="padding:6px 0" onclick="goCat('${sr.id}')"><div class="row" style="padding:0"><span class="small">${sc.icon} ${esc(sc.name)}</span><span class="small ${lvl(sr.pct)}"><b>${brl(sr.spent)}</b>${sr.limit ? ' / ' + brl(sr.limit) : ''}</span></div>
+          ${sr.limit ? `<div class="bar" style="height:5px"><i class="${lvl(sr.pct)}" style="width:${sw}%"></i></div>` : ''}</div>`; }).join('')}
+      ${r.own ? `<div class="small mute" style="padding:4px 0">Geral (sem subcategoria): ${brl(r.own)}</div>` : ''}
+      <div style="padding:4px 0"><a href="#" onclick="goCat('${r.id}');return false" class="small" style="color:var(--pri)">Ver lançamentos ›</a></div></div>` : ''}</div>`;
 }
 function vBudgetAlert(ym){
-  const hot = budgetRows(ym).filter(r => r.pct != null && r.pct >= .8);
+  const hot = limitNodes(ym).filter(r => r.pct != null && r.pct >= .8).sort((x, y) => y.pct - x.pct);
   if (!hot.length) return '';
   return `<div class="card" style="border-color:${hot.some(r => r.pct >= 1) ? 'var(--bad)' : '#f59e0b'}"><h2>⚠️ Atenção aos limites</h2>
-    ${hot.map(r => `<div class="row" onclick="goCat('${r.id}')"><span>${catOf(r.id).icon} ${esc(catOf(r.id).name)}</span><span class="${lvl(r.pct)}"><b>${Math.round(r.pct * 100)}%</b> · ${r.pct >= 1 ? 'passou ' + brl(r.spent - r.limit) : 'restam ' + brl(r.limit - r.spent)}</span></div>`).join('')}</div>`;
+    ${hot.map(r => `<div class="row" onclick="goCat('${r.id}')"><span>${catOf(r.id).icon} ${esc(catLabel(r.id))}</span><span class="${lvl(r.pct)}"><b>${Math.round(r.pct * 100)}%</b> · ${r.pct >= 1 ? 'passou ' + brl(r.spent - r.limit) : 'restam ' + brl(r.limit - r.spent)}</span></div>`).join('')}</div>`;
 }
 function vCatCard(ym){
   const rows = budgetRows(ym), pace = monthPace(ym), b = D().budgets || {}, by = catSpendBy(ym);
@@ -1273,7 +1328,7 @@ function vCatCard(ym){
         : `<div class="empty">${esc(pname(k))} não pagou nada neste mês.</div>`}
       <div class="small mute" style="margin-top:6px">Mostra o que cada um pagou (quem passou o cartão ou fez o Pix), não a parte de cada um na divisão.</div></div>`;
   }
-  const totLim = Object.values(b).reduce((s, v) => s + v, 0), totSp = rows.filter(r => r.limit).reduce((s, r) => s + r.spent, 0);
+  const totLim = rows.reduce((s, r) => s + r.limit, 0), totSp = rows.filter(r => r.limit).reduce((s, r) => s + r.spent, 0);
   return `<div class="card"><h2>Gastos por categoria</h2>${viewSeg}
     ${totLim ? `<div class="row" style="padding-top:0"><span class="small mute">Categorias com limite</span><span class="small"><b class="${lvl(totSp / totLim)}">${brl(totSp)}</b> de ${brl(totLim)}</span></div>` : ''}
     ${rows.length ? rows.map(r => catRow(r, pace, by[r.id])).join('') : '<div class="empty">Sem gastos neste mês.</div>'}
@@ -1283,9 +1338,12 @@ function vCatCard(ym){
 function goCat(id){ fC = id; fQ = ''; fP = catView; tab = 'extrato'; render(); scrollTo(0, 0); }
 function openBudgets(){
   const b = D().budgets || {};
+  const inp = (c, sub) => { const subs = sub ? [] : subsOf(c.id), sum = subs.reduce((a, s) => a + (b[s.id] || 0), 0);
+    return `<div class="row" style="${sub ? 'padding-left:18px' : ''}"><span class="${sub ? 'small' : ''}">${sub ? '↳ ' : ''}${esc(c.icon)} ${esc(c.name)}</span>
+      <input data-bud="${esc(c.id)}" inputmode="decimal" placeholder="${sum ? 'soma ' + brl(sum).replace('R$', '').trim() : 'sem limite'}" value="${centsToInput(b[c.id])}" style="width:130px;text-align:right;${sub ? 'font-size:14px;padding:8px' : ''}"></div>`; };
   openSheet(`<h3>Limites mensais por categoria</h3>
-    <div class="small mute">Deixe em branco para não ter limite. Vale para todos os meses e conta os gastos dos dois.</div>
-    ${D().categories.map(c => `<div class="row"><span>${esc(c.icon)} ${esc(c.name)}</span><input data-bud="${esc(c.id)}" inputmode="decimal" placeholder="sem limite" value="${centsToInput(b[c.id])}" style="width:130px;text-align:right"></div>`).join('')}
+    <div class="small mute">Deixe em branco para não ter limite. Vale para todos os meses e conta os gastos dos dois. Se a categoria principal ficar em branco, o limite dela é a soma das subcategorias.</div>
+    ${tops().map(c => inp(c) + subsOf(c.id).map(sc => inp(sc, true)).join('')).join('')}
     <div class="actions"><button onclick="saveBudgets()">Salvar limites</button></div>`);
 }
 function saveBudgets(){
@@ -1293,24 +1351,30 @@ function saveBudgets(){
   dispatch('budgets', m); closeSheet(); toast('Limites salvos');
 }
 function budgetToast(cat, ym){
-  const lim = (D().budgets || {})[cat]; if (!lim) return false;
-  const pct = (catSpend(ym)[cat] || 0) / lim; if (pct < .8) return false;
-  toast(`${pct >= 1 ? '🚨' : '⚠️'} ${catOf(cat).name}: ${Math.round(pct * 100)}% do limite de ${monthName(ym).split(' ')[0].toLowerCase()}`);
+  const n = limitNodes(ym).filter(r => (r.id === cat || r.id === topCat(cat)) && r.pct >= .8).sort((x, y) => y.pct - x.pct)[0];
+  if (!n) return false;
+  toast(`${n.pct >= 1 ? '🚨' : '⚠️'} ${catLabel(n.id)}: ${Math.round(n.pct * 100)}% do limite de ${monthName(ym).split(' ')[0].toLowerCase()}`);
   return true;
 }
-function openCat(id){
-  const c = id ? D().categories.find(x => x.id === id) : {icon: '🏷️', name: ''};
+function openCat(id, parentPreset){
+  const c = id ? D().categories.find(x => x.id === id) : {icon: '🏷️', name: '', parent: parentPreset || ''};
+  const hasSubs = id && subsOf(id).length;
   const nTx = id ? D().tx.filter(t => t.category === id).length : 0, nFix = id ? D().fixed.filter(f => f.category === id).length : 0;
   const nM = id ? Object.values(D().merchants || {}).filter(m => m.category === id).length : 0, used = nTx + nFix + nM > 0;
   const others = D().categories.filter(x => x.id !== id);
   openSheet(`<h3>${id ? 'Editar' : 'Nova'} categoria</h3>
     <div class="grid2" style="grid-template-columns:80px 1fr"><div><label>Ícone</label><input id="k_icon" value="${esc(c.icon)}" style="text-align:center;font-size:22px"></div>
     <div><label>Nome</label><input id="k_name" value="${esc(c.name)}" placeholder="ex: Academia"></div></div>
+    <label>Dentro de</label>
+    ${hasSubs ? `<div class="small mute">É uma categoria principal com ${subsOf(id).length} subcategoria(s).</div><input type="hidden" id="k_parent" value="">`
+      : `<select id="k_parent"><option value="">— Categoria principal —</option>${tops().filter(x => x.id !== id).map(x => `<option value="${esc(x.id)}" ${c.parent === x.id ? 'selected' : ''}>${esc(x.icon)} ${esc(x.name)}</option>`).join('')}</select>`}
     <label>Limite mensal (opcional)</label><input id="k_lim" class="money" inputmode="decimal" placeholder="sem limite" value="${centsToInput((D().budgets || {})[id])}">
     ${id && used && others.length ? `<label>Ao apagar, mover o que está nela para</label>
       <select id="k_move">${others.map(x => `<option value="${esc(x.id)}" ${x.id === 'outros' ? 'selected' : ''}>${esc(x.icon)} ${esc(x.name)}</option>`).join('')}</select>
       <div class="small mute" style="margin-top:4px">Tem ${[nTx && nTx + ' lançamento(s)', nFix && nFix + ' despesa(s) fixa(s)', nM && nM + ' estabelecimento(s)'].filter(Boolean).join(', ')} nesta categoria.</div>` : ''}
-    <div class="actions">${id && others.length ? `<button class="danger" onclick="delCat('${id}')">Apagar</button>` : ''}<button onclick="saveCat('${id || ''}')">Salvar</button></div>`);
+    ${hasSubs ? `<div class="small mute" style="margin-top:6px">Ao apagar, as subcategorias viram categorias principais.</div>` : ''}
+    <div class="actions">${id && others.length ? `<button class="danger" onclick="delCat('${id}')">Apagar</button>` : ''}<button onclick="saveCat('${id || ''}')">Salvar</button></div>
+    ${id && !c.parent ? `<div class="actions"><button class="ghost sm" onclick="openCat(null, '${id}')">+ Subcategoria dentro de ${esc(c.name)}</button></div>` : ''}`);
 }
 function delCat(id){
   const c = D().categories.find(x => x.id === id), sel = $('#k_move'), to = sel ? sel.value : null;
@@ -1341,7 +1405,8 @@ function doReset(scope){
 function saveCat(id){
   const name = $('#k_name').value.trim(); if (!name) return toast('Dê um nome');
   const cid = id || uid();
-  dispatch('cat', {id: cid, name, icon: $('#k_icon').value.trim() || '🏷️'});
+  const parent = $('#k_parent')?.value || '';
+  dispatch('cat', {id: cid, name, icon: $('#k_icon').value.trim() || '🏷️', ...(parent ? {parent} : {})});
   const b = {...(D().budgets || {})}, v = parseMoney($('#k_lim').value);
   if (v > 0) b[cid] = v; else delete b[cid];
   if (JSON.stringify(b) !== JSON.stringify(D().budgets || {})) dispatch('budgets', b);
