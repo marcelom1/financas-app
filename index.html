@@ -121,7 +121,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.10-3';
+const APP_VERSION = '2026.12.10-4';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -197,10 +197,13 @@ function applyOp(d, op){
       break;
     case 'reset':
       if (p.scope === 'all') return emptyData();
-      if (p.from || p.to){                                   // só um período (pela data do lançamento)
-        const keep = x => { const dt = x.date || ''; return dt < (p.from || '0000') || dt > (p.to || '9999'); };
-        d.tx = d.tx.filter(keep); d.settlements = d.settlements.filter(keep); d.savings = d.savings.filter(keep);
-        d.extras = d.extras.filter(keep); d.moves = d.moves.filter(keep);
+      if (p.from || p.to || p.person){                       // só um período e/ou só de uma pessoa
+        const inP = x => { const dt = x.date || ''; return dt >= (p.from || '0000') && dt <= (p.to || '9999'); };
+        const who = p.person;
+        d.tx = d.tx.filter(t => !(inP(t) && (!who || t.payer === who)));
+        d.extras = d.extras.filter(x => !(inP(x) && (!who || x.person === who)));
+        d.savings = d.savings.filter(x => !(inP(x) && (!who || (x.owner === who && !x.fund))));
+        if (!who){ d.settlements = d.settlements.filter(x => !inP(x)); d.moves = d.moves.filter(x => !inP(x)); }   // são do casal
       } else { d.tx = []; d.settlements = []; d.savings = []; d.extras = []; d.moves = []; }
       break;
     case 'extra': up('extras', p); break;
@@ -215,7 +218,7 @@ function opLabel(op){
   const p = op.p, n = k => D().people[k]?.name || k;
   return ({tx:`Lançamento: ${p.desc || ''} ${brl(p.amount)}`, delTx:'Remove lançamento', income:`Renda de ${n(p.person)}`,
     fixed:`Despesa fixa: ${p.desc || ''}`, card:`Cartão: ${p.name || ''}`, settle:`Acerto ${brl(p.amount)}`,
-    saving:`Reserva ${brl(p.amount)}`, people:'Nomes', reset: p.scope === 'all' ? 'RESET: apagou todos os dados' : p.from || p.to ? `RESET: apagou movimentações de ${p.from} a ${p.to}` : 'RESET: apagou lançamentos, acertos e reservas'})[op.t] || op.t;
+    saving:`Reserva ${brl(p.amount)}`, people:'Nomes', reset: p.scope === 'all' ? 'RESET: apagou todos os dados' : p.from || p.to || p.person ? `RESET: apagou movimentações${p.person ? ' de ' + n(p.person) : ''}${p.from ? ` de ${p.from} a ${p.to}` : ''}` : 'RESET: apagou lançamentos, acertos e reservas'})[op.t] || op.t;
 }
 
 /* ================= estado + sincronização com GitHub ================= */
@@ -1553,18 +1556,23 @@ function resetRange(){
   if (m === 'range'){ const f = $('#r_from')?.value, t = $('#r_to')?.value; if (!f || !t) return null; return f <= t ? {from: f, to: t} : {from: t, to: f}; }
   return {};
 }
-function resetCounts(r){
+const resetWho = () => { const w = val('rwho'); return w && w !== 'both' ? w : null; };
+function resetCounts(r, who){
   const d = D(), inR = x => !r.from || ((x.date || '') >= r.from && (x.date || '') <= r.to);
-  const tx = d.tx.filter(inR), inst = tx.filter(t => (t.installments || 1) > 1).length;
-  return {txt: `${tx.length} lançamento(s) (${brl(tx.reduce((a, t) => a + t.amount, 0))}), ${d.settlements.filter(inR).length} acerto(s), ${d.savings.filter(inR).length} movimentação(ões) de reserva, ${(d.extras || []).filter(inR).length} entrada(s) extra(s) e ${(d.moves || []).filter(inR).length} remanejamento(s)`, inst, n: tx.length};
+  const tx = d.tx.filter(t => inR(t) && (!who || t.payer === who)), inst = tx.filter(t => (t.installments || 1) > 1).length;
+  const sav = d.savings.filter(x => inR(x) && (!who || (x.owner === who && !x.fund))), ext = (d.extras || []).filter(x => inR(x) && (!who || x.person === who));
+  const txt = `${tx.length} lançamento(s) (${brl(tx.reduce((a, t) => a + t.amount, 0))}), ${sav.length} movimentação(ões) de reserva, ${ext.length} entrada(s) extra(s)`
+    + (who ? '' : `, ${d.settlements.filter(inR).length} acerto(s) e ${(d.moves || []).filter(inR).length} remanejamento(s)`);
+  return {txt, inst, n: tx.length};
 }
 function resetPreview(){
   const r = resetRange(), el = $('#r_prev'); if (!el) return;
   const m = val('rper') || 'all';
   $('#r_monthBox').style.display = m === 'month' ? '' : 'none'; $('#r_rangeBox').style.display = m === 'range' ? '' : 'none';
   if (!r){ el.innerHTML = 'Escolha o período.'; return; }
-  const c = resetCounts(r);
-  el.innerHTML = `Vai apagar ${c.txt}${r.from ? ` com data de <b>${r.from.split('-').reverse().join('/')}</b> a <b>${r.to.split('-').reverse().join('/')}</b>` : ''}.`
+  const who = resetWho(), c = resetCounts(r, who);
+  el.innerHTML = `Vai apagar ${c.txt}${who ? ` de <b>${esc(pname(who))}</b>` : ''}${r.from ? ` com data de <b>${r.from.split('-').reverse().join('/')}</b> a <b>${r.to.split('-').reverse().join('/')}</b>` : ''}.`
+    + (who ? `<br><span class="small mute">Acertos, reservas do casal/caixinhas e remanejamentos ficam (são dos dois).</span>` : '')
     + (c.inst && r.from ? `<br><span class="warn">${c.inst} compra(s) parcelada(s) feitas nesse período serão apagadas inteiras, inclusive as parcelas de outros meses.</span>` : '');
 }
 function openReset(scope){
@@ -1572,7 +1580,8 @@ function openReset(scope){
   const counts = `${d.tx.length} lançamento(s), ${d.settlements.length} acerto(s) e ${d.savings.length} movimentação(ões) de reserva`;
   openSheet(`<h3 class="bad">${all ? 'Apagar TODOS os dados' : 'Apagar movimentações'}</h3>
     ${all ? `<div>Vai apagar <b>tudo</b>: ${counts}, além de pessoas, salários, cartões, despesas fixas, categorias, limites e estabelecimentos. O app volta a ficar como novo.</div>`
-      : `<label style="margin-top:0">Período</label>${seg('rper', [['all', 'Tudo'], ['month', 'Um mês'], ['range', 'De… até…']], 'all')}
+      : `<label style="margin-top:0">De quem</label>${seg('rwho', [['both', 'Os dois'], ['a', esc(pname('a'))], ['b', esc(pname('b'))]], 'both')}
+        <label>Período</label>${seg('rper', [['all', 'Tudo'], ['month', 'Um mês'], ['range', 'De… até…']], 'all')}
         <div id="r_monthBox" style="display:none"><label>Mês</label><input id="r_month" type="month" value="${curYm}" onchange="resetPreview()"></div>
         <div id="r_rangeBox" style="display:none" class="grid2"><div><label>De</label><input id="r_from" type="date" onchange="resetPreview()"></div><div><label>Até</label><input id="r_to" type="date" value="${today()}" onchange="resetPreview()"></div></div>
         <div class="note" id="r_prev" style="margin-top:10px"></div>
@@ -1581,7 +1590,7 @@ function openReset(scope){
     <label>Para confirmar, digite <b>APAGAR</b></label>
     <input id="r_word" autocomplete="off" autocapitalize="characters" placeholder="APAGAR" oninput="$('#r_go').disabled = this.value.trim() !== 'APAGAR'; $('#r_go').style.opacity = $('#r_go').disabled ? .4 : 1">
     <div class="actions"><button class="ghost" onclick="closeSheet()">Cancelar</button><button id="r_go" class="danger" style="background:var(--bad);color:#fff;opacity:.4" disabled onclick="doReset('${scope}')">${all ? 'Apagar tudo' : 'Apagar movimentações'}</button></div>`);
-  if (!all){ $('[data-name=rper]').addEventListener('change', resetPreview); resetPreview(); }
+  if (!all){ $('[data-name=rper]').addEventListener('change', resetPreview); $('[data-name=rwho]').addEventListener('change', resetPreview); resetPreview(); }
   setTimeout(() => $('#r_word')?.focus(), 100);
 }
 function doReset(scope){
@@ -1589,7 +1598,8 @@ function doReset(scope){
   const r = scope === 'all' ? {} : resetRange();
   if (!r) return toast('Escolha o período');
   if (!confirm('Última confirmação: apagar mesmo? Não dá para desfazer pelo app.')) return;
-  dispatch('reset', {scope, ...r});
+  const who = scope === 'all' ? null : resetWho();
+  dispatch('reset', {scope, ...r, ...(who ? {person: who} : {})});
   if (scope === 'all' && isAndroidApp) Android.clearPending();
   fC = ''; fQ = ''; fP = ''; closeSheet(); tab = 'home'; render(); toast(scope === 'all' ? 'Tudo apagado' : 'Movimentações apagadas');
 }
