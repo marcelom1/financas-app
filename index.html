@@ -127,7 +127,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.10-7';
+const APP_VERSION = '2026.12.10-8';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -696,7 +696,7 @@ function openTx(id, preset){
   openSheet(`<h3>${id ? 'Editar lançamento' : 'Novo lançamento'}</h3>
     ${id ? '' : kindSeg('tx')}
     ${id || src ? '' : `<div style="text-align:right;margin:-4px 0 8px"><a href="#" onclick="closeSheet();openAI();return false" style="color:var(--pri);font-size:13px">🤖 Organizar prints com IA</a> · <a href="#" onclick="closeSheet();pickImport();return false" style="color:var(--pri);font-size:13px">📄 Importar fatura</a></div>`}
-    ${!id && !src ? `<div class="seg" style="margin-bottom:10px"><button type="button" class="chip" onclick="pasteNotif()">📋 Colar notificação</button><button type="button" class="chip" onclick="pickPrint()">📷 Ler print</button></div>` : ''}
+    ${!id && !src ? `<div class="seg" style="margin-bottom:10px"><button type="button" class="chip" onclick="pasteNotif()">📋 Colar</button><button type="button" class="chip" onclick="takePhoto()">📸 Foto</button><button type="button" class="chip" onclick="pickPrint()">🖼️ Print</button></div>` : ''}
     ${src ? `<div class="note" style="margin:0 0 10px">✨ Preenchido a partir ${src === 'print' ? 'do print' : src === 'link' ? 'da automação' : src === 'notif' ? 'da notificação do banco' : 'da notificação'}. Confira e toque em Salvar.</div>` : ''}
     ${preset?._warn ? `<div class="note" style="margin:0 0 10px;color:var(--bad)">${preset._warn}</div>` : ''}
     ${preset?._raw ? `<details style="margin:0 0 10px"><summary class="small mute" style="cursor:pointer">Ver notificação original</summary><div class="note" style="white-space:pre-wrap;margin-top:6px">${esc(preset._raw)}</div></details>` : ''}
@@ -1306,7 +1306,7 @@ function openAI(){
   const key = localStorage.getItem('geminiKey');
   openSheet(`<h3>🤖 Organizar com IA</h3>
     <div class="small mute">Para quando der preguiça de lançar: mande prints de notificações, comprovantes ou extratos para uma IA e importe o resultado aqui. Os duplicados são conferidos antes de salvar.</div>
-    ${key ? `<label>Automático (Gemini grátis)</label><button onclick="pickAIPrints()" style="width:100%">📷 Escolher prints e organizar</button>
+    ${key ? `<label>Automático (Gemini grátis)</label><div class="actions" style="margin-top:0"><button onclick="takePhoto()">📸 Tirar foto</button><button onclick="pickAIPrints()">🖼️ Escolher prints</button></div>
       <div class="small mute" style="margin-top:4px">Usa a sua chave do Gemini (configurada em Ajustes).</div>` : ''}
     <label>${key ? 'Ou manualmente (qualquer IA)' : 'Com qualquer IA grátis (ChatGPT, Gemini...)'}</label>
     <div class="note" style="margin-top:0">1. Toque em <b>Copiar instruções</b><br>2. No ChatGPT/Gemini, cole as instruções e mande os prints<br>3. Copie a resposta e toque em <b>Colar resposta da IA</b></div>
@@ -1342,6 +1342,12 @@ async function shrinkImage(file){
   const sc = Math.min(1, 1600 / Math.max(img.width, img.height)), c = document.createElement('canvas');
   c.width = Math.round(img.width * sc); c.height = Math.round(img.height * sc); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
   return c.toDataURL('image/jpeg', .82).split(',')[1];
+}
+/* 📸 tira a foto na hora (abre a câmera direto). Com chave do Gemini: organiza com IA; sem chave: lê o texto da foto */
+function takePhoto(){
+  const i = document.createElement('input'); i.type = 'file'; i.accept = 'image/*'; i.setAttribute('capture', 'environment');
+  i.onchange = () => { const f = i.files[0]; if (!f) return; localStorage.getItem('geminiKey') ? runGemini([f]) : readPrint(f); };
+  i.click();
 }
 function pickAIPrints(){
   const i = document.createElement('input'); i.type = 'file'; i.accept = 'image/*'; i.multiple = true;
