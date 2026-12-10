@@ -134,7 +134,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.10-21';
+const APP_VERSION = '2026.12.10-22';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -834,6 +834,8 @@ function openTx(id, preset){
   openSheet(`<h3>${id ? 'Editar lançamento' : 'Novo lançamento'}</h3>
     ${id ? '' : kindSeg('tx')}
     ${!id && !src ? `<div class="small mute" style="margin:-2px 0 6px">Preencher automático</div><div class="seg" style="margin-bottom:12px"><button type="button" class="chip" onclick="takePhoto()">📸 Foto</button><button type="button" class="chip" onclick="pickPrint()">🖼️ Prints</button><button type="button" class="chip" onclick="pasteNotif()">📋 Colar</button><button type="button" class="chip" onclick="closeSheet();pickImport()">📄 Fatura</button></div>${localStorage.getItem('geminiKey') ? '' : `<div style="text-align:right;margin:-6px 0 8px"><a href="#" onclick="closeSheet();openAI();return false" style="color:var(--pri);font-size:13px">🤖 Vários prints via ChatGPT</a></div>`}` : ''}
+    ${!id && !t.fixedId && fixedOpen(ymOf(today())).length ? `<div style="text-align:right;margin:-6px 0 8px"><a href="#" onclick="pickFixed(null, true);return false" style="color:var(--pri);font-size:13px">📌 É pagamento de conta fixa?</a></div>` : ''}
+    ${id ? `<div style="text-align:right;margin:0 0 8px"><a href="#" onclick="linkTxFixed('${id}');return false" style="color:var(--pri);font-size:13px">📌 ${t.fixedId ? 'Conta fixa: ' + esc(D().fixed.find(f => f.id === t.fixedId)?.desc || '?') : 'Relacionar a uma conta fixa'}</a></div>` : ''}
     ${src ? `<div class="note" style="margin:0 0 10px">✨ Preenchido a partir ${src === 'print' ? 'do print' : src === 'foto' ? 'da foto (IA)' : src === 'link' ? 'da automação' : src === 'notif' ? 'da notificação do banco' : 'da notificação'}. Confira e toque em Salvar.</div>` : ''}
     ${preset?._warn ? `<div class="note" style="margin:0 0 10px;color:var(--bad)">${preset._warn}</div>` : ''}
     ${preset?._raw ? `<details style="margin:0 0 10px"><summary class="small mute" style="cursor:pointer">Ver notificação original</summary><div class="note" style="white-space:pre-wrap;margin-top:6px">${esc(preset._raw)}</div></details>` : ''}
@@ -899,6 +901,73 @@ function saveTx(id){
   if (!budgetToast(val('cat') || old.category, firstYm)) toast(old.fixedId && !id ? 'Conta marcada como paga' : 'Lançamento salvo');
 }
 
+/* ===== notificação de pagamento ↔ conta fixa =====
+   forte: o nome da notificação já foi ligado à conta (matchKeys); fraco: conta ainda não paga no mês com valor até 10% diferente */
+const fixedPaidIn = ym => new Set(D().tx.filter(t => t.fixedId && t.fixedYm === ym).map(t => t.fixedId));
+const fixedOpen = ym => { const paid = fixedPaidIn(ym); return D().fixed.filter(f => f.active !== false && f.start <= ym && !paid.has(f.id)); };
+function fixedMatch(p, date){
+  if (!p || !p.amount || p.dir === 'in' || p.partner || p.self) return null;
+  const ym = ymOf(date || p.date || today()), open = fixedOpen(ym), key = merchantKey(p.desc || p.party || '');
+  const strong = key && open.find(f => (f.matchKeys || []).includes(key));
+  if (strong) return {f: strong, strong: true, key, ym};
+  const near = open.filter(f => Math.abs(f.amount - p.amount) <= f.amount * 0.1).sort((x, y) => Math.abs(x.amount - p.amount) - Math.abs(y.amount - p.amount));
+  return near.length ? {f: near[0], strong: false, key, ym} : null;
+}
+function learnFixed(fid, key){
+  const f = D().fixed.find(x => x.id === fid); if (!f || !key || (f.matchKeys || []).includes(key)) return;
+  dispatch('fixed', {...f, matchKeys: [...(f.matchKeys || []), key].slice(-5)});
+}
+function unlearnFixed(fid, key){
+  const f = D().fixed.find(x => x.id === fid); if (!f) return;
+  dispatch('fixed', {...f, matchKeys: (f.matchKeys || []).filter(k => k !== key)}); openFixed(fid); toast('Não vai mais reconhecer por esse nome');
+}
+/* abre o pagamento da conta fixa com os dados da notificação (valor, data, cartão, quem pagou) */
+function payFixedFrom(fid, p, notifId){
+  const f = D().fixed.find(x => x.id === fid); if (!f) return;
+  const date = p.date || today();
+  if (notifId) learnFixed(fid, merchantKey(p.desc || p.party || ''));
+  openTx(null, {desc: f.desc, amount: p.amount, category: f.category, split: f.split, payer: p.payer || f.payer || cfg.me || 'a',
+    fixedId: f.id, fixedYm: ymOf(date), date, method: p.method, card: p.card, _notifId: notifId || undefined, _src: notifId ? 'notif' : undefined});
+}
+/* escolher a conta fixa na mão: a partir de uma notificação (notifId) ou do formulário de gasto (fromForm) */
+function pickFixed(notifId, fromForm){
+  const it = notifId && notifPending().find(x => x.id === notifId), p = it ? {...parseNotif(it.text, it.app)} : null;
+  if (p && !p.date) p.date = new Date(it.time).toLocaleDateString('sv-SE');
+  const ym = ymOf(p?.date || (fromForm ? $('#f_date')?.value : '') || today()), open = fixedOpen(ym), paid = D().fixed.filter(f => f.active !== false && !open.includes(f));
+  const form = fromForm ? {amount: parseMoney($('#f_amount').value), date: $('#f_date').value || today(), method: val('method'), payer: val('payer'), desc: $('#f_desc').value} : null;
+  window._pickCtx = {notifId, p, form};
+  openSheet(`<h3>📌 Qual conta fixa?</h3><div class="small mute" style="margin-bottom:8px">${p ? `${brl(p.amount)} · ${esc(p.desc || p.party || it.app)}` : 'O gasto vira o pagamento da conta escolhida.'}</div>
+    ${open.length ? open.map(f => `<div class="row" onclick="choseFixed('${f.id}')" style="cursor:pointer"><div><div>${catOf(f.category).icon} ${esc(f.desc)}</div><div class="small mute">vence dia ${f.dueDay} · ${brl(f.amount)}</div></div><span class="mute">›</span></div>`).join('')
+      : '<div class="empty">Todas as contas fixas deste mês já estão pagas.</div>'}
+    ${paid.length ? `<details style="margin-top:8px"><summary class="small mute" style="cursor:pointer">Já pagas este mês (${paid.length})</summary>${paid.map(f => `<div class="row" onclick="choseFixed('${f.id}')" style="cursor:pointer"><span>${catOf(f.category).icon} ${esc(f.desc)}</span><span class="small mute">paga</span></div>`).join('')}</details>` : ''}
+    <div class="actions"><button class="ghost" onclick="${notifId ? `launchNotif('${esc(notifId)}', true)` : 'closeSheet()'}">${notifId ? 'Não é conta fixa' : 'Cancelar'}</button></div>`);
+}
+function choseFixed(fid){
+  const {notifId, p, form} = window._pickCtx || {};
+  if (p) return payFixedFrom(fid, p, notifId);
+  const f = D().fixed.find(x => x.id === fid); if (!f) return;
+  const m = form?.method || '', isCard = m.startsWith('card:');
+  if (form?.desc) learnFixed(fid, merchantKey(form.desc));
+  openTx(null, {desc: f.desc, amount: form?.amount || f.amount, category: f.category, split: f.split, payer: form?.payer || f.payer, fixedId: f.id, fixedYm: ymOf(form?.date || today()),
+    date: form?.date || today(), method: isCard ? 'Cartão' : m || 'Pix', card: isCard ? m.slice(5) : null});
+}
+/* lançamento já salvo → ligar a uma conta fixa (ou desligar) */
+function linkTxFixed(txId){
+  const t = D().tx.find(x => x.id === txId); if (!t) return;
+  const ym = t.fixedYm || ymOf(t.date), open = fixedOpen(ym);
+  openSheet(`<h3>📌 Relacionar a uma conta fixa</h3><div class="small mute" style="margin-bottom:8px">${brl(t.amount)} · ${esc(t.desc || '')} · ${fmtDate(t.date)}</div>
+    ${t.fixedId ? `<div class="note" style="margin-bottom:8px">Hoje é o pagamento de <b>${esc(D().fixed.find(f => f.id === t.fixedId)?.desc || 'conta apagada')}</b>.</div><div class="actions" style="margin-top:0"><button class="ghost" onclick="setTxFixed('${t.id}', null)">Desfazer a relação</button></div>` : ''}
+    ${open.length ? open.map(f => `<div class="row" onclick="setTxFixed('${t.id}','${f.id}')" style="cursor:pointer"><div><div>${catOf(f.category).icon} ${esc(f.desc)}</div><div class="small mute">vence dia ${f.dueDay} · ${brl(f.amount)}</div></div><span class="mute">›</span></div>`).join('') : '<div class="empty">Nenhuma conta fixa a pagar em ' + monthName(ym).toLowerCase() + '.</div>'}
+    <div class="actions"><button class="ghost" onclick="openTx('${t.id}')">Voltar</button></div>`);
+}
+function setTxFixed(txId, fid){
+  const t = D().tx.find(x => x.id === txId); if (!t) return;
+  if (!fid){ const {fixedId, fixedYm, ...rest} = t; dispatch('tx', rest); closeSheet(); return toast('Não é mais pagamento de conta fixa'); }
+  const f = D().fixed.find(x => x.id === fid);
+  dispatch('tx', {...t, fixedId: fid, fixedYm: ymOf(t.date), category: f.category, split: f.split});
+  learnFixed(fid, merchantKey(t.desc || ''));
+  closeSheet(); toast(`Marcada como paga: ${f.desc}`);
+}
 function openPayFixed(fid){
   const f = D().fixed.find(x => x.id === fid);
   openTx(null, {desc: f.desc, amount: f.amount, category: f.category, split: f.split, payer: f.payer || cfg.me || 'a', fixedId: f.id, fixedYm: curYm,
@@ -916,13 +985,15 @@ function openFixed(id){
     <div class="grid2"><div><label>Dia do vencimento</label><input id="x_due" type="number" min="1" max="31" value="${f.dueDay}"></div>
     <div><label>Começa em</label><input id="x_start" type="month" value="${f.start}"></div></div>
     ${id ? `<label>Situação</label>${seg('xactive', [['1','Ativa'],['0','Pausada']], f.active === false ? '0' : '1')}` : ''}
+    ${id && (f.matchKeys || []).length ? `<label>Reconhece nas notificações pelo nome</label>${f.matchKeys.map(k => `<div class="row"><span class="small">${esc(k)}</span><button class="ghost sm" onclick="unlearnFixed('${id}', ${esc(JSON.stringify(k))})">✕</button></div>`).join('')}` : ''}
     <div class="actions">${id ? `<button class="danger" onclick="ask('Apagar a despesa fixa? Os pagamentos já lançados continuam.').then(ok=>{if(ok){dispatch('delFixed',{id:'${id}'});closeSheet()}})">Apagar</button>` : ''}
     <button onclick="saveFixed('${id || ''}')">Salvar</button></div>`);
 }
 function saveFixed(id){
   const amount = parseMoney($('#x_amount').value), desc = $('#x_desc').value.trim();
   if (!desc || amount <= 0) return toast('Preencha descrição e valor');
-  dispatch('fixed', {id: id || uid(), desc, amount, category: val('xcat'), payer: val('xpayer'), split: val('xsplit'),
+  const old = id ? D().fixed.find(x => x.id === id) || {} : {};
+  dispatch('fixed', {...old, id: id || uid(), desc, amount, category: val('xcat'), payer: val('xpayer'), split: val('xsplit'),
     dueDay: Math.min(31, Math.max(1, Number($('#x_due').value) || 1)), start: $('#x_start').value || ymOf(today()), active: id ? val('xactive') !== '0' : true});
   closeSheet(); toast('Despesa fixa salva');
 }
@@ -1245,7 +1316,18 @@ function autoProcess(bg){
   const ms = D().merchants || {}, log = autoLog(); let n = 0;
   for (const it of nat){
     const p = parseNotif(it.text, it.app), date = p.date || new Date(it.time).toLocaleDateString('sv-SE');
-    if (!p.amount || p.dir === 'in' || p.partner || !p.desc) continue;
+    if (!p.amount || p.dir === 'in' || p.partner) continue;
+    const fm = fixedMatch(p, date);
+    if (fm && fm.strong && Math.abs(fm.f.amount - p.amount) <= fm.f.amount * 0.3){      // conta fixa reconhecida pelo nome: marca como paga
+      if (findDup(p.amount, date) || !Android.claimPending(it.id)) continue;
+      const t = {id: uid(), amount: p.amount, desc: fm.f.desc, category: fm.f.category, payer: p.payer || fm.f.payer || cfg.me || 'a', split: fm.f.split, date,
+        method: p.card ? 'Cartão' : (p.method || 'Pix'), card: p.card || null, installments: 1, fixedId: fm.f.id, fixedYm: fm.ym, auto: true};
+      dispatch('tx', t); n++;
+      log.unshift({txId: t.id, desc: t.desc, amount: t.amount, cat: t.category, at: Date.now(), notif: it});
+      if (bg && typeof Android.notifyAuto === 'function') Android.notifyAuto(`✓ Conta paga: ${t.desc} ${brl(t.amount)}`, 'toque para conferir');
+      continue;
+    }
+    if (!p.desc) continue;
     const key = merchantKey(p.desc), m = ms[key];
     if (!m || !merchantAuto(m) || !D().categories.some(c => c.id === m.category)) continue;
     if (findDup(p.amount, date)) continue;
@@ -2474,6 +2556,14 @@ function launchNotif(id, asExpense){
     <div class="actions"><button class="ghost" onclick="closeSheet();launchNotif('${esc(id)}', true)">Lançar como gasto</button><button onclick="closeSheet();ignoreNotif('${esc(id)}')">Ignorar</button></div>
     <div class="actions"><button class="ghost" onclick="closeSheet();openSettle(${p.amount}, '${cfg.me === 'a' ? 'b' : 'a'}', {date:'${p.date}', notifId:'${esc(id)}'})">É acerto do casal</button></div>
     <div class="actions"><button onclick="closeSheet();openExtra(null, {amount:${p.amount}, desc:${esc(JSON.stringify(p.party || ''))}, date:'${p.date}', person:'${cfg.me || 'a'}', type:'outro', _src:'notif', _notifId:'${esc(id)}'})">💰 Lançar como entrada extra</button></div>`);
+  if (!asExpense){
+    const fm = fixedMatch(p, p.date);
+    if (fm){ window._pickCtx = {notifId: id, p}; return openSheet(`<h3>📌 Conta fixa?</h3>
+      <div class="big">${brl(p.amount)}</div><div class="mute">${esc(p.desc || p.party || it.app)}</div>
+      <div class="note">Parece o pagamento de <b>${esc(fm.f.desc)}</b> (${brl(fm.f.amount)}, vence dia ${fm.f.dueDay}).</div>
+      <div class="actions"><button onclick="choseFixed('${fm.f.id}')">Sim, marcar como paga</button></div>
+      <div class="actions"><button class="ghost" onclick="pickFixed('${esc(id)}')">É outra conta fixa</button><button class="ghost" onclick="launchNotif('${esc(id)}', true)">Não, é um gasto</button></div>`); }
+  }
   p._src = 'notif'; p._notifId = id; openTx(null, p);
 }
 function ignoreNotif(id){
@@ -2489,8 +2579,8 @@ async function ignoreAllNotif(){
 function notifRow(it){
   const p = parseNotif(it.text, it.app); const when = new Date(it.time);
   const dupT = p.dir !== 'in' && !p.partner && findDup(p.amount, p.date || new Date(it.time).toLocaleDateString('sv-SE'));
-  const tag = p.partner ? '<span class="small ok">↔️ acerto</span> ' : p.dir === 'in' ? '<span class="small ok">⬇️ recebido</span> ' : dupT ? '<span class="small warn">⚠️ já lançado?</span> ' : '';
-  return `<div class="row"><div style="min-width:0"><div>${tag}<b>${p.amount ? brl(p.amount) : '?'}</b> ${esc(p.partner || p.dir === 'in' ? (p.party || '') : (p.desc || ''))}</div>
+  const tag = p.partner ? '<span class="small ok">↔️ acerto</span> ' : p.dir === 'in' ? '<span class="small ok">⬇️ recebido</span> ' : fixedMatch(p, p.date || new Date(it.time).toLocaleDateString('sv-SE')) ? '<span class="small ok">📌 conta fixa</span> ' : dupT ? '<span class="small warn">⚠️ já lançado?</span> ' : '';
+  return `<div class="row"><div style="min-width:0"><div>${tag}<b>${p.amount ? brl(p.amount) : '?'}</b> ${esc(p.partner || p.dir === 'in' ? (p.party || '') : (p.desc || p.party || ''))}</div>
     <div class="small mute">${esc(it.app)} · ${when.toLocaleDateString('pt-BR', {day:'2-digit', month:'2-digit'})} ${when.toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'})}</div></div>
     <span style="white-space:nowrap"><button class="sm" onclick="launchNotif('${esc(it.id)}')">${p.partner ? 'Acertar' : p.dir === 'in' ? 'Ver' : 'Lançar'}</button> <button class="danger sm" onclick="ignoreNotif('${esc(it.id)}')">✕</button></span></div>`;
 }
@@ -2518,8 +2608,8 @@ function vNotifCard(){
   return `<div class="card" style="border-color:var(--pri)"><h2>📲 Compras detectadas (${list.length})</h2>
     ${list.slice(0, 8).map(it => { const p = parseNotif(it.text, it.app); const when = new Date(it.time);
       const dupT = p.dir !== 'in' && !p.partner && findDup(p.amount, p.date || new Date(it.time).toLocaleDateString('sv-SE'));
-      const tag = p.partner ? '<span class="small ok">↔️ acerto</span> ' : p.dir === 'in' ? '<span class="small ok">⬇️ recebido</span> ' : dupT ? '<span class="small warn">⚠️ já lançado?</span> ' : '';
-      return `<div class="row"><div style="min-width:0"><div>${tag}<b>${p.amount ? brl(p.amount) : '?'}</b> ${esc(p.partner || p.dir === 'in' ? (p.party || '') : (p.desc || ''))}</div>
+      const tag = p.partner ? '<span class="small ok">↔️ acerto</span> ' : p.dir === 'in' ? '<span class="small ok">⬇️ recebido</span> ' : fixedMatch(p, p.date || new Date(it.time).toLocaleDateString('sv-SE')) ? '<span class="small ok">📌 conta fixa</span> ' : dupT ? '<span class="small warn">⚠️ já lançado?</span> ' : '';
+      return `<div class="row"><div style="min-width:0"><div>${tag}<b>${p.amount ? brl(p.amount) : '?'}</b> ${esc(p.partner || p.dir === 'in' ? (p.party || '') : (p.desc || p.party || ''))}</div>
         <div class="small mute">${esc(it.app)} · ${when.toLocaleDateString('pt-BR', {day:'2-digit', month:'2-digit'})} ${when.toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'})}</div></div>
         <span style="white-space:nowrap"><button class="sm" onclick="launchNotif('${esc(it.id)}')">${p.partner ? 'Acertar' : p.dir === 'in' ? 'Ver' : 'Lançar'}</button> <button class="danger sm" onclick="ignoreNotif('${esc(it.id)}')">✕</button></span></div>`; }).join('')}
     <div class="actions">${list.length > 1 ? `<button class="ghost sm" onclick="ignoreAllNotif()">Ignorar todas</button>` : ''}<button class="ghost sm" onclick="tab='extrato';extrMode='inbox';render();scrollTo(0,0)">Ver todas / ignoradas</button></div></div>`;
