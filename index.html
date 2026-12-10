@@ -86,6 +86,11 @@ input.money{font-size:28px;font-weight:700;text-align:center}
 #lock .pad{display:grid;grid-template-columns:repeat(3,72px);gap:14px;margin-top:8px}
 #lock .pad button{height:72px;border-radius:50%;background:var(--card);color:var(--ink);border:1px solid var(--line);font-size:26px;font-weight:500}
 #lock .pad button.x{background:none;border:0;font-size:15px;color:var(--mute)}
+#dlg{position:fixed;inset:0;z-index:200;background:rgba(0,0,0,.55);display:none;align-items:center;justify-content:center;padding:24px}
+#dlg.open{display:flex}
+#dlg>div{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:20px;width:100%;max-width:420px;box-shadow:0 12px 40px rgba(0,0,0,.4)}
+#dlg .msg{font-size:16px;line-height:1.45;white-space:pre-wrap}
+#dlg textarea{width:100%;min-height:110px;margin-top:12px;font:inherit;font-size:15px;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink)}
 #toast{position:fixed;left:50%;bottom:150px;transform:translateX(-50%);display:flex;align-items:center;max-width:92vw;white-space:nowrap;background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:10px;font-size:14px;opacity:0;transition:.25s;pointer-events:none;z-index:30}
 #toast.show{opacity:1}
 </style>
@@ -106,6 +111,7 @@ input.money{font-size:28px;font-weight:700;text-align:center}
 </nav>
 <div id="sheet" onclick="if(event.target===this)closeSheet()"><div id="sheetBody"></div></div>
 <div id="toast"></div>
+<div id="dlg"><div><div class="msg" id="dlgMsg"></div><div id="dlgExtra"></div><div class="actions" id="dlgBtns"></div></div></div>
 
 <script>
 /* se algo der errado ao abrir, mostra o erro na tela em vez de travar */
@@ -121,7 +127,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.10-4';
+const APP_VERSION = '2026.12.10-5';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -143,6 +149,26 @@ function toast(msg, action){
     b.onclick = () => { t.classList.remove('show'); action.fn(); }; t.appendChild(b); t.style.pointerEvents = 'auto'; }
   t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => { t.classList.remove('show'); t.style.pointerEvents = 'none'; }, action ? 6000 : 2200);
 }
+
+
+/* janela de confirmação do próprio app (no lugar do aviso do navegador, que mostra o endereço do site) */
+let _dlgDone = null;
+function _dlg(msg, opt, extra){
+  return new Promise(res => {
+    if (_dlgDone) _dlgDone(null);
+    _dlgDone = v => { _dlgDone = null; $('#dlg').classList.remove('open'); res(v); };
+    $('#dlgMsg').textContent = msg; $('#dlgExtra').innerHTML = extra || '';
+    $('#dlgBtns').innerHTML = `<button class="ghost" id="dlgNo">${esc(opt.cancel || 'Cancelar')}</button><button id="dlgYes" ${opt.danger ? 'style="background:var(--bad);color:#fff"' : ''}>${esc(opt.ok || 'OK')}</button>`;
+    $('#dlgNo').onclick = () => _dlgDone(null);
+    $('#dlgYes').onclick = () => _dlgDone(extra ? $('#dlgText').value : true);
+    $('#dlg').onclick = e => { if (e.target.id === 'dlg') _dlgDone(null); };
+    $('#dlg').classList.add('open');
+    setTimeout(() => (extra ? $('#dlgText') : $('#dlgYes'))?.focus(), 50);
+  });
+}
+/* ask('Apagar?') → Promise<boolean>. Botão vermelho automático quando o texto fala em apagar/desfazer. */
+const ask = (msg, opt = {}) => _dlg(msg, {danger: /apagar|desfazer|desconectar|excluir/i.test(msg), ok: /apagar/i.test(msg) ? 'Apagar' : /desfazer/i.test(msg) ? 'Desfazer' : 'OK', ...opt}).then(v => !!v);
+const askText = (msg, placeholder) => _dlg(msg, {ok: 'Usar texto'}, `<textarea id="dlgText" placeholder="${esc(placeholder || '')}"></textarea>`).then(v => v == null ? null : String(v));
 
 /* ================= modelo de dados ================= */
 /* "IFOOD *RESTAURANTE 1234" e "Ifood *Restaurante" viram a mesma chave: "ifood restaurante" */
@@ -453,7 +479,7 @@ function vExtrato(){
     <div id="txList">${txList()}</div>
     <div class="small mute" style="margin-top:8px">Compras no cartão aparecem no mês da fatura.</div></div>
   ${vExtrasCard(curYm)}
-  ${st.length ? `<div class="card"><h2>Acertos</h2>${st.map(s => `<div class="row"><span>${fmtDate(s.date)} · ${esc(pname(s.from))} → ${esc(pname(s.to))}</span><span><b>${brl(s.amount)}</b> <button class="danger sm" onclick="if(confirm('Apagar este acerto?'))dispatch('delSettle',{id:'${s.id}'})">✕</button></span></div>`).join('')}</div>` : ''}`;
+  ${st.length ? `<div class="card"><h2>Acertos</h2>${st.map(s => `<div class="row"><span>${fmtDate(s.date)} · ${esc(pname(s.from))} → ${esc(pname(s.to))}</span><span><b>${brl(s.amount)}</b> <button class="danger sm" onclick="ask('Apagar este acerto?').then(ok=>{if(ok){dispatch('delSettle',{id:'${s.id}'})}})">✕</button></span></div>`).join('')}</div>` : ''}`;
 }
 
 function vCartoes(){
@@ -481,7 +507,7 @@ function vReservas(){
     <div class="row" style="margin-top:8px"><span>Total</span><b class="big">${brl(tot('a') + tot('b') + tot('joint') + fundTot)}</b></div>
     <div class="actions"><button onclick="openSaving(1)">Guardar</button><button class="ghost" onclick="openSaving(-1)">Retirar</button></div></div>
   ${vFundsReserveCard()}
-  <div class="card"><h2>Movimentações</h2>${list.length ? list.map(x => `<div class="row"><div><div>${esc(x.note || (x.amount > 0 ? 'Depósito' : 'Retirada'))}</div><div class="small mute">${fmtDate(x.date)}/${x.date.slice(2, 4)} · ${x.fund ? '🐷 caixinha' : x.owner === 'joint' ? 'Casal' : esc(pname(x.owner))}</div></div><span><b class="${x.amount < 0 ? 'bad' : 'ok'}">${brl(x.amount)}</b> <button class="danger sm" onclick="if(confirm('Apagar?'))dispatch('delSaving',{id:'${x.id}'})">✕</button></span></div>`).join('') : '<div class="empty">Nada guardado ainda.</div>'}</div>`;
+  <div class="card"><h2>Movimentações</h2>${list.length ? list.map(x => `<div class="row"><div><div>${esc(x.note || (x.amount > 0 ? 'Depósito' : 'Retirada'))}</div><div class="small mute">${fmtDate(x.date)}/${x.date.slice(2, 4)} · ${x.fund ? '🐷 caixinha' : x.owner === 'joint' ? 'Casal' : esc(pname(x.owner))}</div></div><span><b class="${x.amount < 0 ? 'bad' : 'ok'}">${brl(x.amount)}</b> <button class="danger sm" onclick="ask('Apagar?').then(ok=>{if(ok){dispatch('delSaving',{id:'${x.id}'})}})">✕</button></span></div>`).join('') : '<div class="empty">Nada guardado ainda.</div>'}</div>`;
 }
 
 function vAjustes(){
@@ -502,7 +528,7 @@ function vAjustes(){
     <div class="actions"><button onclick="dispatch('people',{a:{name:$('#na').value.trim()||'Pessoa A'},b:{name:$('#nb').value.trim()||'Pessoa B'}});toast('Nomes salvos')">Salvar nomes</button></div></div>
   <div class="card"><h2>Rendas (salário líquido)</h2>
     <div class="grid2"><div class="tile"><div class="small mute"><span class="dot a"></span>${esc(pname('a'))} hoje</div><b>${brl(incomeFor('a', ym))}</b></div><div class="tile"><div class="small mute"><span class="dot b"></span>${esc(pname('b'))} hoje</div><b>${brl(incomeFor('b', ym))}</b></div></div>
-    ${inc.map(i => `<div class="row"><span><span class="dot ${i.person}"></span>${esc(pname(i.person))} a partir de ${i.from.split('-').reverse().join('/')}</span><span>${brl(i.amount)} <button class="danger sm" onclick="if(confirm('Apagar?'))dispatch('delIncome',{id:'${i.id}'})">✕</button></span></div>`).join('')}
+    ${inc.map(i => `<div class="row"><span><span class="dot ${i.person}"></span>${esc(pname(i.person))} a partir de ${i.from.split('-').reverse().join('/')}</span><span>${brl(i.amount)} <button class="danger sm" onclick="ask('Apagar?').then(ok=>{if(ok){dispatch('delIncome',{id:'${i.id}'})}})">✕</button></span></div>`).join('')}
     <div class="actions"><button onclick="openIncome()">Registrar salário / aumento</button></div>
     <label style="display:flex;gap:8px;align-items:center;font-size:14px;color:var(--ink);font-weight:500;margin-top:14px"><input type="checkbox" style="width:auto" ${extrasInRatio() ? 'checked' : ''} onchange="dispatch('settings',{extrasInRatio:this.checked})"> Entradas extras contam na divisão proporcional do mês</label>
     <div class="note">A divisão "proporcional" usa o salário de cada um no mês do gasto. Quando alguém tiver aumento, é só registrar o novo valor a partir do mês certo, e o histórico continua igual.</div></div>
@@ -558,7 +584,7 @@ function startDemo(){
 }
 function disconnect(){
   const msg = pending.length ? `ATENÇÃO: ${pending.length} lançamento(s) ainda não foram salvos no GitHub e serão perdidos. Desconectar mesmo assim?` : 'Desconectar este aparelho? Os dados no GitHub continuam lá.';
-  if (confirm(msg)){ localStorage.clear(); location.reload(); }
+  ask(msg, {ok: 'Desconectar', danger: true}).then(ok => { if (ok){ localStorage.clear(); location.reload(); } });
 }
 function openToken(){
   openSheet(`<h3>Trocar token</h3><label>Novo token (fine-grained)</label><input id="t_token" type="password" placeholder="github_pat_..." autocapitalize="off">
@@ -666,7 +692,7 @@ function openTx(id, preset){
     <div class="note" id="splitHint"></div>
     <label>Data</label><input id="f_date" type="date" value="${t.date}">
     <div id="dupWarn"></div>
-    <div class="actions">${id ? `<button class="danger" onclick="if(confirm('Apagar este lançamento?')){dispatch('delTx',{id:'${id}'});closeSheet()}">Apagar</button>` : ''}<button id="txSave" onclick="saveTx('${id || ''}')">Salvar</button></div>`);
+    <div class="actions">${id ? `<button class="danger" onclick="ask('Apagar este lançamento?').then(ok=>{if(ok){dispatch('delTx',{id:'${id}'});closeSheet()}})">Apagar</button>` : ''}<button id="txSave" onclick="saveTx('${id || ''}')">Salvar</button></div>`);
   refreshMethod(method);
   const hint = () => {
     const amt = parseMoney($('#f_amount').value), ym = ymOf($('#f_date').value || today()), s = shares(val('split'), ym, amt), payer = val('payer'), other = payer === 'a' ? 'b' : 'a';
@@ -720,7 +746,7 @@ function openFixed(id){
     <div class="grid2"><div><label>Dia do vencimento</label><input id="x_due" type="number" min="1" max="31" value="${f.dueDay}"></div>
     <div><label>Começa em</label><input id="x_start" type="month" value="${f.start}"></div></div>
     ${id ? `<label>Situação</label>${seg('xactive', [['1','Ativa'],['0','Pausada']], f.active === false ? '0' : '1')}` : ''}
-    <div class="actions">${id ? `<button class="danger" onclick="if(confirm('Apagar a despesa fixa? Os pagamentos já lançados continuam.')){dispatch('delFixed',{id:'${id}'});closeSheet()}">Apagar</button>` : ''}
+    <div class="actions">${id ? `<button class="danger" onclick="ask('Apagar a despesa fixa? Os pagamentos já lançados continuam.').then(ok=>{if(ok){dispatch('delFixed',{id:'${id}'});closeSheet()}})">Apagar</button>` : ''}
     <button onclick="saveFixed('${id || ''}')">Salvar</button></div>`);
 }
 function saveFixed(id){
@@ -741,7 +767,7 @@ function openCard(id){
     <div class="grid2"><div><label>Dia que fecha</label><input id="c_close" type="number" min="1" max="31" value="${c.closingDay}"></div>
     <div><label>Dia que vence</label><input id="c_due" type="number" min="1" max="31" value="${c.dueDay}"></div></div>
     <div class="note">Compras feitas a partir do dia do fechamento vão para a fatura seguinte. Cada fatura aparece no mês em que <b>vence</b>.</div>
-    <div class="actions">${id ? `<button class="danger" onclick="if(confirm(D().tx.some(t => t.card === '${id}') ? 'Este cartão tem compras lançadas. Elas continuam, mas deixam de aparecer na fatura. Apagar mesmo assim?' : 'Apagar o cartão?')){dispatch('delCard',{id:'${id}'});closeSheet()}">Apagar</button>` : ''}<button onclick="saveCard('${id || ''}')">Salvar</button></div>`);
+    <div class="actions">${id ? `<button class="danger" onclick="ask(D().tx.some(t => t.card === '${id}') ? 'Este cartão tem compras lançadas. Elas continuam, mas deixam de aparecer na fatura. Apagar mesmo assim?' : 'Apagar o cartão?').then(ok=>{if(ok){dispatch('delCard',{id:'${id}'});closeSheet()}})">Apagar</button>` : ''}<button onclick="saveCard('${id || ''}')">Salvar</button></div>`);
 }
 function saveCard(id){
   const name = $('#c_name').value.trim(); if (!name) return toast('Dê um nome ao cartão');
@@ -927,7 +953,7 @@ async function pinKey(k){
   }
 }
 function forgotPin(){
-  if (confirm('Esqueceu o PIN? Para entrar de novo será preciso desconectar este aparelho e conectar com o token do GitHub. Os dados no GitHub continuam lá.' + (pending.length ? `\n\nATENÇÃO: ${pending.length} lançamento(s) ainda não enviados serão perdidos.` : ''))){ localStorage.clear(); location.reload(); }
+  ask('Esqueceu o PIN? Para entrar de novo será preciso desconectar este aparelho e conectar com o token do GitHub. Os dados no GitHub continuam lá.' + (pending.length ? `\n\nATENÇÃO: ${pending.length} lançamento(s) ainda não enviados serão perdidos.` : ''), {ok: 'Desconectar', danger: true}).then(ok => { if (ok){ localStorage.clear(); location.reload(); } });
 }
 // bloqueia de novo depois de um tempo fora do app
 function onLeave(){ if (!locked && !authBusy) hiddenAt = Date.now(); }
@@ -998,7 +1024,7 @@ function openExtra(id, preset){
     <label>De quem é?</label>${seg('eperson', whoOpts(), x.person)}
     <label>Data</label><input id="e_date" type="date" value="${x.date || today()}">
     <div class="note">${extrasInRatio() ? 'Entradas extras <b>entram</b> no cálculo da divisão proporcional deste mês.' : 'Soma na renda e na sobra do mês. A divisão proporcional continua pelo salário (dá para mudar em Ajustes).'}</div>
-    <div class="actions">${id ? `<button class="danger" onclick="if(confirm('Apagar esta entrada?')){dispatch('delExtra',{id:'${id}'});closeSheet()}">Apagar</button>` : ''}<button onclick="saveExtra('${id || ''}')">Salvar entrada</button></div>`);
+    <div class="actions">${id ? `<button class="danger" onclick="ask('Apagar esta entrada?').then(ok=>{if(ok){dispatch('delExtra',{id:'${id}'});closeSheet()}})">Apagar</button>` : ''}<button onclick="saveExtra('${id || ''}')">Salvar entrada</button></div>`);
   if (!id && !x.amount) setTimeout(() => $('#e_amount')?.focus(), 100);
 }
 function saveExtra(id){
@@ -1392,7 +1418,7 @@ function vMovesList(){
   if (!list.length) return '';
   return `<label>Remanejamentos</label>${list.map(m => `<div class="row"><div style="min-width:0"><div class="small">${esc(moveLabel(m.from))} → ${esc(moveLabel(m.to))}</div>
     <div class="small mute">${fmtDate(m.date)}${m.ym ? ' · ' + monthName(m.ym).split(' ')[0].toLowerCase() : ''}${m.note ? ' · ' + esc(m.note) : ''}</div></div>
-    <span style="white-space:nowrap"><b>${brl(m.amount)}</b> <button class="danger sm" onclick="if(confirm('Desfazer este remanejamento?'))dispatch('delMove',{id:'${m.id}'})">✕</button></span></div>`).join('')}`;
+    <span style="white-space:nowrap"><b>${brl(m.amount)}</b> <button class="danger sm" onclick="ask('Desfazer este remanejamento?').then(ok=>{if(ok){dispatch('delMove',{id:'${m.id}'})}})">✕</button></span></div>`).join('')}`;
 }
 
 /* ================= limites por categoria ================= */
@@ -1542,10 +1568,10 @@ function openCat(id, parentPreset){
     <div class="actions">${id && others.length ? `<button class="danger" onclick="delCat('${id}')">Apagar</button>` : ''}<button onclick="saveCat('${id || ''}')">Salvar</button></div>
     ${id && !c.parent ? `<div class="actions"><button class="ghost sm" onclick="openCat(null, '${id}')">+ Subcategoria dentro de ${esc(c.name)}</button></div>` : ''}`);
 }
-function delCat(id){
+async function delCat(id){
   const c = D().categories.find(x => x.id === id), sel = $('#k_move'), to = sel ? sel.value : null;
   const toName = to ? D().categories.find(x => x.id === to)?.name : null;
-  if (!confirm(`Apagar a categoria "${c.name}"?` + (toName ? ` O que está nela vai para "${toName}".` : ''))) return;
+  if (!(await ask(`Apagar a categoria "${c.name}"?` + (toName ? ` O que está nela vai para "${toName}".` : ''), {ok: 'Apagar', danger: true}))) return;
   if (fC === id) fC = '';
   dispatch('delCat', {id, moveTo: to || undefined}); closeSheet(); toast('Categoria apagada');
 }
@@ -1593,11 +1619,11 @@ function openReset(scope){
   if (!all){ $('[data-name=rper]').addEventListener('change', resetPreview); $('[data-name=rwho]').addEventListener('change', resetPreview); resetPreview(); }
   setTimeout(() => $('#r_word')?.focus(), 100);
 }
-function doReset(scope){
+async function doReset(scope){
   if ($('#r_word').value.trim() !== 'APAGAR') return;
   const r = scope === 'all' ? {} : resetRange();
   if (!r) return toast('Escolha o período');
-  if (!confirm('Última confirmação: apagar mesmo? Não dá para desfazer pelo app.')) return;
+  if (!(await ask('Última confirmação: apagar mesmo? Não dá para desfazer pelo app.', {ok: 'Apagar', danger: true}))) return;
   const who = scope === 'all' ? null : resetWho();
   dispatch('reset', {scope, ...r, ...(who ? {person: who} : {})});
   if (scope === 'all' && isAndroidApp) Android.clearPending();
@@ -1726,7 +1752,7 @@ function fillFromText(text, fromPrint){
 async function pasteNotif(){
   let txt = '';
   try{ txt = isAndroidApp ? Android.getClipboard() : await navigator.clipboard.readText(); }catch(e){}
-  if (!/\d,\d{2}/.test(txt)) txt = prompt('Cole aqui o texto da notificação ou do SMS da compra:', '') || '';
+  if (!/\d,\d{2}/.test(txt)) txt = (await askText('Cole aqui o texto da notificação ou do SMS da compra:', 'Compra aprovada R$ 45,90 em...')) || '';
   if (txt) fillFromText(txt);
 }
 function loadScript(src){ return new Promise((ok, err) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = err; document.head.appendChild(s); }); }
@@ -1821,8 +1847,8 @@ function ignoreNotif(id){
   removeNotif(id); render();
   toast('Compra ignorada', {label: 'Desfazer', fn: () => restoreNotif([id])});
 }
-function ignoreAllNotif(){
-  const all = notifPending(); if (!confirm(`Ignorar as ${all.length} compras detectadas? Dá para recuperar depois em "Ver ignoradas".`)) return;
+async function ignoreAllNotif(){
+  const all = notifPending(); if (!(await ask(`Ignorar as ${all.length} compras detectadas? Dá para recuperar depois em "Ver ignoradas".`, {ok: 'Ignorar todas'}))) return;
   keepIgnored(all); if (isAndroidApp) Android.clearPending(); lsSet('notifRestored', []); render();
   toast(`${all.length} compras ignoradas`, {label: 'Desfazer', fn: () => restoreNotif(all.map(x => x.id))});
 }
@@ -1923,6 +1949,7 @@ window.onUpdateProgress = p => setUpdMsg(p < 100 ? `Baixando… ${p}%` : 'Baixad
 window.onUpdateError = m => { setUpdMsg('Não consegui baixar (' + m + '). Tente de novo com internet.'); };
 window.onAndroidResume = () => { if (cfg){ onBack(); render(); sync().then(() => autoProcess()); checkAppUpdate(); } };
 window.onAndroidBack = () => {
+  if ($('#dlg').classList.contains('open')){ _dlgDone && _dlgDone(null); return true; }
   if ($('#sheet').classList.contains('open')){ closeSheet(); return true; }
   if (cfg && tab !== 'home'){ tab = 'home'; render(); return true; }
   return false;
