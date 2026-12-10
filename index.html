@@ -134,7 +134,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.10-20';
+const APP_VERSION = '2026.12.10-21';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -207,9 +207,14 @@ function applyOp(d, op){
     case 'fixed': up('fixed', p); break;         case 'delFixed': del('fixed', p.id); break;
     case 'tx': up('tx', p); break;               case 'delTx': del('tx', p.id); break;
     // desconsiderar: o lançamento sai das contas e vai para d.voided (dá para voltar)
-    case 'voidTx': { const t = d.tx.find(x => x.id === p.id); if (t){ del('tx', p.id); d.voided = [...(d.voided || []).filter(x => x.id !== p.id), {...t, voidAt: p.at, voidBy: p.by}]; } break; }
+    case 'voidTx': { const t = d.tx.find(x => x.id === p.id) || p.snap; if (t){ del('tx', p.id); d.voided = [...(d.voided || []).filter(x => x.id !== p.id), {...t, voidAt: p.at, voidBy: p.by}]; } break; }
     case 'unvoidTx': { const t = (d.voided || []).find(x => x.id === p.id); if (t){ d.voided = d.voided.filter(x => x.id !== p.id); const {voidAt, voidBy, ...rest} = t; up('tx', rest); } break; }
-    case 'delVoided': d.voided = (d.voided || []).filter(x => x.id !== p.id); break;
+    case 'delVoided': d.voided = (d.voided || []).filter(x => x.id !== p.id); d.dropped = [...new Set([...(d.dropped || []), p.id])]; break;
+    // anos antigos foram para arquivo/AAAA.json: tira os itens do arquivo principal
+    case 'archived':
+      for (const k of YEAR_KEYS) if (p.ids?.[k]?.length){ const ids = new Set(p.ids[k]); d[k] = (d[k] || []).filter(x => !ids.has(x.id)); }
+      d.archYears = [...new Set([...(d.archYears || []), ...(p.years || [])])].sort();
+      break;
     case 'settle': up('settlements', p); break;  case 'delSettle': del('settlements', p.id); break;
     case 'saving': up('savings', p); break;      case 'delSaving': del('savings', p.id); break;
     case 'cat': up('categories', p); break;
@@ -233,7 +238,8 @@ function applyOp(d, op){
       if (p.applyAll) d.tx = d.tx.map(t => !t.fixedId && merchantKey(t.desc) === p.key ? {...t, category: p.category} : t);
       break;
     case 'reset':
-      if (p.scope === 'all') return emptyData();
+      if (p.scope === 'all') return {...emptyData(), ...(p.dropIds?.length ? {dropped: p.dropIds} : {})};
+      if (p.dropIds?.length) d.dropped = [...new Set([...(d.dropped || []), ...p.dropIds])];   // itens dos anos arquivados que também saem
       if (p.from || p.to || p.person){                       // só um período e/ou só de uma pessoa
         const inP = x => { const dt = x.date || ''; return dt >= (p.from || '0000') && dt <= (p.to || '9999'); };
         const who = p.person;
@@ -253,7 +259,7 @@ function applyOp(d, op){
 }
 function opLabel(op){
   const p = op.p, n = k => D().people[k]?.name || k;
-  return ({tx:`Lançamento: ${p.desc || ''} ${brl(p.amount)}`, delTx:'Remove lançamento', voidTx:'Desconsidera lançamento', unvoidTx:'Volta a considerar lançamento', delVoided:'Apaga desconsiderado de vez', income:`Renda de ${n(p.person)}`,
+  return ({tx:`Lançamento: ${p.desc || ''} ${brl(p.amount)}`, delTx:'Remove lançamento', voidTx:'Desconsidera lançamento', archived:`Move ${(p.years || []).join(', ')} para o arquivo por ano`, unvoidTx:'Volta a considerar lançamento', delVoided:'Apaga desconsiderado de vez', income:`Renda de ${n(p.person)}`,
     fixed:`Despesa fixa: ${p.desc || ''}`, card:`Cartão: ${p.name || ''}`, settle:`Acerto ${brl(p.amount)}`,
     saving:`Reserva ${brl(p.amount)}`, people:'Nomes', reset: p.scope === 'all' ? 'RESET: apagou todos os dados' : p.from || p.to || p.person ? `RESET: apagou movimentações${p.person ? ' de ' + n(p.person) : ''}${p.from ? ` de ${p.from} a ${p.to}` : ''}` : 'RESET: apagou lançamentos, acertos e reservas'})[op.t] || op.t;
 }
@@ -266,7 +272,81 @@ let pending = JSON.parse(localStorage.getItem('pending') || '[]');   // operaç�
 let view = null;                                                     // base + pendentes (o que aparece na tela)
 const D = () => view;
 
-function recompute(){ let d = base || emptyData(); for (const op of pending) d = applyOp(d, op); view = d; }
+function recompute(){ let d = base || emptyData(); for (const op of pending) d = applyOp(d, op); view = withArchive(d); }
+
+/* ================= arquivo por ano =================
+   O arquivo principal (data.json) guarda configurações + ano atual + ano anterior.
+   Anos mais antigos vão sozinhos para arquivo/AAAA.json (uma vez por dia o app confere).
+   Na tela tudo aparece junto; alterar algo antigo grava a nova versão no principal, que vale mais que a do arquivo. */
+const YEAR_KEYS = ['tx', 'settlements', 'savings', 'extras', 'moves', 'voided'];
+const itemYear = x => String(x.date || x.ym || '').slice(0, 4);
+let arch = (() => { try{ return JSON.parse(localStorage.getItem('arch') || '{}'); }catch(e){ return {}; } })();   // {"2026": {sha, data}}
+let archChecked = 0;
+const saveArch = () => { try{ localStorage.setItem('arch', JSON.stringify(arch)); }catch(e){} };
+const archDir = () => { const p = cfg.path || 'data.json', i = p.lastIndexOf('/'); return (i >= 0 ? p.slice(0, i + 1) : '') + 'arquivo'; };
+const archivedItems = k => Object.values(arch).flatMap(a => a.data?.[k] || []);
+function withArchive(d){
+  const ys = Object.keys(arch), dropped = new Set(d.dropped || []);
+  if (!ys.length && !dropped.size) return d;
+  const out = {...d};
+  for (const k of YEAR_KEYS){
+    const mine = new Set((d[k] || []).map(x => x.id));
+    const old = archivedItems(k).filter(x => !mine.has(x.id));
+    out[k] = [...old, ...(d[k] || [])].filter(x => !dropped.has(x.id));
+  }
+  const vids = new Set((out.voided || []).map(x => x.id));
+  if (vids.size) out.tx = out.tx.filter(t => !vids.has(t.id));          // desconsiderado vale mais que a cópia do arquivo
+  return out;
+}
+async function ghText(r, path){
+  const j = await r.json(); let text = j.content ? b64decode(j.content) : '';
+  if (!text && j.size > 0){ const raw = await ghAt(path, 'GET', null, 'application/vnd.github.raw+json'); text = await raw.text(); }
+  return {sha: j.sha, data: text ? JSON.parse(text) : null};
+}
+async function loadArchives(){
+  archChecked = Date.now();
+  const r = await ghAt(archDir(), 'GET');
+  if (r.status === 404){ if (Object.keys(arch).length){ arch = {}; saveArch(); } return; }
+  if (!r.ok) return;
+  const list = (await r.json()).filter(f => f.type === 'file' && /^\d{4}\.json$/.test(f.name)), next = {};
+  for (const f of list){
+    const y = f.name.slice(0, 4);
+    if (arch[y]?.sha === f.sha){ next[y] = arch[y]; continue; }
+    const g = await ghAt(f.path, 'GET');
+    if (g.ok) next[y] = await ghText(g, f.path); else if (arch[y]) next[y] = arch[y];
+  }
+  arch = next; saveArch();
+}
+async function archiveOld(force){
+  if (!cfg || cfg.demo || BG || pending.length || !base) return 0;
+  const todayKey = today();
+  if (!force && localStorage.getItem('archTry') === todayKey) return 0;
+  localStorage.setItem('archTry', todayKey);
+  const cutoff = String(Number(today().slice(0, 4)) - 1), byYear = {};
+  for (const k of YEAR_KEYS) for (const x of base[k] || []){ const y = itemYear(x); if (/^\d{4}$/.test(y) && y < cutoff) ((byYear[y] = byYear[y] || {})[k] = byYear[y][k] || []).push(x); }
+  const done = [];
+  for (const y of Object.keys(byYear).sort()){
+    const path = `${archDir()}/${y}.json`, add = byYear[y], n = YEAR_KEYS.reduce((a, k) => a + (add[k] || []).length, 0);
+    for (let tent = 0; tent < 3; tent++){
+      const r0 = await ghAt(path, 'GET');
+      if (!r0.ok && r0.status !== 404) break;
+      const cur = r0.ok ? await ghText(r0, path) : {sha: null, data: null}, data = cur.data || {year: Number(y)};
+      for (const k of YEAR_KEYS){ const a = add[k] || []; if (!a.length) continue; const ids = new Set(a.map(x => x.id)); data[k] = [...(data[k] || []).filter(x => !ids.has(x.id)), ...a]; }
+      const r = await ghAt(path, 'PUT', {message: `Arquivo de ${y}: ${n} itens saem do arquivo principal`, content: b64encode(JSON.stringify(data, null, 1)), ...(cur.sha ? {sha: cur.sha} : {})});
+      if (r.status === 409 || r.status === 422){ await new Promise(ok => setTimeout(ok, 600)); continue; }
+      if (!r.ok) break;
+      arch[y] = {sha: (await r.json()).content.sha, data}; done.push(y); break;
+    }
+  }
+  if (!done.length) return 0;
+  saveArch();
+  dispatch('archived', {years: done, ids: Object.fromEntries(YEAR_KEYS.map(k => [k, done.flatMap(y => (byYear[y][k] || []).map(x => x.id))]))});   // só sai do principal o que já está salvo no arquivo
+  return done.length;
+}
+async function deleteArchives(){
+  for (const [y, a] of Object.entries(arch)){ try{ await ghAt(`${archDir()}/${y}.json`, 'DELETE', {message: `Apaga arquivo de ${y}`, sha: a.sha}); }catch(e){} }
+  arch = {}; saveArch(); recompute();
+}
 /* cópia de segurança no app Android (para o "Reparar app" não perder conexão, PIN, preferências e pendentes) */
 const BACKUP_KEYS = ['cfg', 'pending', 'lock', 'theme', 'defSplit', 'remind', 'autoLaunch', 'notifIgnored', 'notifRestored', 'autoLaunched', 'closingSeen', 'geminiKey', 'geminiModel', 'homeDetail'];
 let _bkT = null;
@@ -283,8 +363,9 @@ function setSync(s){ $('#sync').textContent = s; }
 function b64encode(str){ const bytes = new TextEncoder().encode(str); let bin = ''; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(bin); }
 function b64decode(b64){ const bin = atob(b64.replace(/\n/g, '')); return new TextDecoder().decode(Uint8Array.from(bin, c => c.charCodeAt(0))); }
 
-async function gh(method, body, accept){
-  const url = `https://api.github.com/repos/${cfg.owner}/${cfg.repo}/contents/${cfg.path}`;
+const gh = (method, body, accept) => ghAt(cfg.path, method, body, accept);
+async function ghAt(path, method, body, accept){
+  const url = `https://api.github.com/repos/${cfg.owner}/${cfg.repo}/contents/${path}`;
   return fetch(url, {method, cache:'no-store', body: body && JSON.stringify(body),
     headers:{Authorization:`Bearer ${cfg.token}`, Accept: accept || 'application/vnd.github+json', 'X-GitHub-Api-Version':'2022-11-28'}});
 }
@@ -318,8 +399,10 @@ async function sync(manual){
       const j = await r.json(); base = d; sha = j.content.sha;
       pending = pending.slice(batch.length); break;
     }
+    try{ if (Date.now() - archChecked > 6 * 3600e3 || (base?.archYears || []).some(y => !arch[y])) await loadArchives(); }catch(e){}
     authError = false; persist(); recompute(); render();
     setSync(pending.length ? `⚠ ${pending.length} pendente(s)` : '✓ salvo');
+    if (!pending.length && !BG) setTimeout(() => archiveOld().catch(() => {}), 1500);
     if (manual) toast('Sincronizado');
   }catch(e){
     console.error(e);
@@ -2136,7 +2219,12 @@ async function doReset(scope){
   if (!r) return toast('Escolha o período');
   if (!(await ask('Última confirmação: apagar mesmo? Não dá para desfazer pelo app.', {ok: 'Apagar', danger: true}))) return;
   const who = scope === 'all' ? null : resetWho();
-  dispatch('reset', {scope, ...r, ...(who ? {person: who} : {})});
+  const full = scope === 'all' || (!r.from && !r.to && !who);
+  const inP = x => { const dt = x.date || ''; return dt >= (r.from || '0000') && dt <= (r.to || '9999'); };
+  const whoOf = {tx: x => x.payer, extras: x => x.person, savings: x => !x.fund && x.owner};
+  const dropIds = YEAR_KEYS.flatMap(k => archivedItems(k).filter(x => full || (inP(x) && (!who || (whoOf[k] && whoOf[k](x) === who)))).map(x => x.id));
+  dispatch('reset', {scope, ...r, ...(who ? {person: who} : {}), ...(dropIds.length ? {dropIds} : {})});
+  if (full && Object.keys(arch).length) deleteArchives();
   if (scope === 'all' && isAndroidApp) Android.clearPending();
   fC = ''; fQ = ''; fP = ''; closeSheet(); tab = 'home'; render(); toast(scope === 'all' ? 'Tudo apagado' : 'Movimentações apagadas');
 }
@@ -2337,7 +2425,8 @@ function restoreNotif(ids){
 }
 async function voidTx(id){
   if (!(await ask('Desconsiderar este lançamento? Ele sai das contas e do acerto e fica em Extrato → Desconsiderados, de onde dá para voltar.', {ok: 'Desconsiderar'}))) return;
-  dispatch('voidTx', {id, at: Date.now(), by: cfg.me || ''}); closeSheet();
+  const snap = (base?.tx || []).some(t => t.id === id) ? undefined : D().tx.find(t => t.id === id);   // item de ano arquivado
+  dispatch('voidTx', {id, at: Date.now(), by: cfg.me || '', ...(snap ? {snap} : {})}); closeSheet();
   toast('Lançamento desconsiderado', {label: 'Desfazer', fn: () => dispatch('unvoidTx', {id})});
 }
 function openVoided(){
