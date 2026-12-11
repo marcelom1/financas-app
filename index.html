@@ -134,7 +134,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.11-1';
+const APP_VERSION = '2026.12.11-2';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -635,7 +635,7 @@ function vCartoes(){
       <div class="row"><span>Fatura que vence dia ${c.dueDay}</span><span class="big">${brl(tot)}</span></div>
       <div class="small mute">Fecha dia ${c.closingDay} · parcelas futuras: ${brl(fut)}</div>
       ${ps.length ? '<div style="margin-top:8px">' + ps.sort((x, y) => y.tx.date.localeCompare(x.tx.date)).map(txRow).join('') + '</div>' : ''}</div>`;
-  }).join('') + `<div class="actions" style="margin-bottom:12px"><button class="ghost" onclick="pickImport()">📄 Importar fatura (CSV)</button><button class="ghost" onclick="openCard()">+ Cartão</button></div>`;
+  }).join('') + `<div class="actions" style="margin-bottom:12px"><button class="ghost" onclick="pickImport()">📄 Importar fatura (CSV ou PDF)</button><button class="ghost" onclick="openCard()">+ Cartão</button></div>`;
 }
 
 let movAll = false;
@@ -1527,6 +1527,7 @@ function impClassify(){
     x.desc = (() => { const m = (D().merchants || {})[merchantKey(x.descRaw)]; return m ? m.name : titleCase(x.descRaw.replace(/\s+/g, ' ').replace(/[\s*#-]+\d{3,}$/, '').trim()); })();
     x.sig = impSig(x); x.status = 'new'; x.why = '';
     if (x.amt <= 0){ x.status = 'skip'; x.why = x.amt < 0 ? 'pagamento ou crédito' : 'valor zero'; return; }
+    if (/anuidade|tarifa|prote[cç][aã]o (perda|roubo)|seguro (do )?cart|encargo|\biof\b|juros|multa|mora\b|avaliacao emergencial/i.test(x.descRaw)){ x.status = 'fee'; x.why = 'tarifa do cartão'; return; }
     const imported = D().tx.find(t => t.imp === x.sig);
     if (imported){ x.status = 'dup'; x.why = 'já importado antes'; return; }
     if (x.n > 1){
@@ -1537,11 +1538,12 @@ function impClassify(){
       if (same){ x.status = 'dup'; x.why = 'parecido com ' + dupText(same); return; }
     }
   });
+  // tarifas e possíveis duplicadas começam desmarcadas
   I.items.forEach(x => { if (I.sel[x.i] === undefined) I.sel[x.i] = x.status === 'new'; if (!I.cats[x.i]) I.cats[x.i] = importCat(x.descRaw, x.bankCat); });
 }
 function openImportSheet(){
   const I = window._imp, items = I.items, fins = Object.keys(I.cardMap);
-  const groups = [['new', '🆕 Novos'], ['dup', '🔁 Parecem já lançados'], ['skip', '⏭️ Ignorados']];
+  const groups = [['new', '🆕 Novos'], ['dup', '🔁 Parecem já lançados'], ['fee', '💳 Tarifas e encargos do cartão (marque se não tiver conta fixa para eles)'], ['skip', '⏭️ Ignorados']];
   const catOpts = cur => catOptions(cur);
   const row = x => `<div class="row" style="align-items:flex-start;gap:10px">
       ${x.status === 'skip' ? '<span style="width:22px"></span>' : `<input type="checkbox" style="width:22px;height:22px;margin-top:2px" ${I.sel[x.i] ? 'checked' : ''} onchange="window._imp.sel[${x.i}]=this.checked;impTotal()">`}
@@ -1556,7 +1558,7 @@ function openImportSheet(){
       : `<label>Mês da fatura (mês do vencimento)</label><input id="imp_ym" type="month" value="${I.ym}" onchange="window._imp.ym=this.value">`}
     ${fins.length ? `<label>Cartões</label>${fins.map(f => `<div class="row"><span>Final •${esc(f)}</span><select style="width:auto;padding:6px 8px;font-size:14px" onchange="window._imp.cardMap['${esc(f)}']=this.value">
       ${D().cards.map(c => `<option value="${esc(c.id)}" ${I.cardMap[f] === c.id ? 'selected' : ''}>${esc(c.name)} (${esc(pname(c.owner))})</option>`).join('')}
-      <option value="new" ${I.cardMap[f] === 'new' ? 'selected' : ''}>➕ Criar "C6 •${esc(f)}" para ${esc(pname(cfg.me || 'a'))}</option><option value="" ${I.cardMap[f] === '' ? 'selected' : ''}>Sem cartão</option></select></div>`).join('')}
+      <option value="new" ${I.cardMap[f] === 'new' ? 'selected' : ''}>➕ Criar "${/pdf/i.test(I.name || '') ? 'Cartão' : 'C6'} •${esc(f)}" para ${esc(pname(cfg.me || 'a'))}</option><option value="" ${I.cardMap[f] === '' ? 'selected' : ''}>Sem cartão</option></select></div>`).join('')}
       ${fins.some(f => I.cardMap[f] === 'new') ? `<div class="grid2"><div><label>Dia que fecha</label><input id="imp_close" type="number" min="1" max="31" value="${Math.max(1, I.due - 7)}"></div><div><label>Dia que vence</label><input id="imp_due" type="number" min="1" max="31" value="${I.due}"></div></div>` : ''}` : ''}
     <label>${I.ai ? 'De quem são (quando a IA não disse)' : 'De quem são esses gastos?'}</label><div onchange="window._imp.split=val('impsplit');backImp()">${chips('impsplit', [['auto', 'Como no app'], ...splitOpts()], I.split)}</div>
     <div class="small mute" style="margin-top:4px">"Como no app": repete a divisão da última compra no estabelecimento; senão o padrão do celular.</div>
@@ -1578,7 +1580,7 @@ function doImport(){
   for (const [f, v] of Object.entries(I.cardMap)){
     if (v === 'new'){
       const id = uid();
-      dispatch('card', {id, name: 'C6 •' + f, owner: cfg.me || 'a', last4: f, closingDay: Number($('#imp_close')?.value) || Math.max(1, I.due - 7), dueDay: Number($('#imp_due')?.value) || I.due});
+      dispatch('card', {id, name: (/pdf/i.test(I.name || '') ? 'Cartão •' : 'C6 •') + f, owner: cfg.me || 'a', last4: f, closingDay: Number($('#imp_close')?.value) || Math.max(1, I.due - 7), dueDay: Number($('#imp_due')?.value) || I.due});
       cardId[f] = id;
     } else cardId[f] = v || null;
   }
@@ -1727,9 +1729,39 @@ async function runGemini(files){
 }
 
 function pickImport(){
-  const i = document.createElement('input'); i.type = 'file'; i.accept = '.csv,text/csv,text/comma-separated-values,text/plain,application/vnd.ms-excel';
-  i.onchange = async () => { const f = i.files[0]; if (!f) return; readImport(f.name, decodeBytes(new Uint8Array(await f.arrayBuffer()))); };
+  const i = document.createElement('input'); i.type = 'file'; i.accept = '.csv,.pdf,text/csv,text/comma-separated-values,text/plain,application/vnd.ms-excel,application/pdf';
+  i.onchange = async () => { const f = i.files[0]; if (!f) return;
+    if (/\.pdf$/i.test(f.name) || f.type === 'application/pdf') return importPdf(f);
+    readImport(f.name, decodeBytes(new Uint8Array(await f.arrayBuffer()))); };
   i.click();
+}
+/* fatura em PDF: a IA (Gemini) lê o PDF e devolve as linhas no mesmo formato do CSV; depois segue a conferência normal */
+const PDF_PROMPT = `Esta é a fatura de um cartão de crédito brasileiro. Extraia TODOS os lançamentos da fatura.
+Responda somente com texto puro, sem comentários:
+- primeira linha: VENCIMENTO;AAAA-MM-DD (data de vencimento da fatura)
+- depois, um CSV separado por ponto e vírgula com o cabeçalho exato: Data;Descrição;Valor;Parcela;Final do Cartão
+Regras:
+- Data em DD/MM/AAAA, com o ano certo pelo período da fatura (compras de dezembro numa fatura de janeiro são do ano anterior).
+- Valor com vírgula decimal, sem R$. Compras, tarifas, anuidade, seguros, juros e IOF são positivos; pagamentos, estornos e créditos são negativos.
+- Parcela no formato N/M (ex.: 3/10); compra à vista é 1/1.
+- Final do Cartão: os 4 últimos dígitos do cartão daquela linha, se aparecer (cartão adicional tem final próprio); senão deixe vazio.
+- Descrição: o nome do estabelecimento como está na fatura.
+- Não inclua saldo anterior, totais, limites, resumos, encargos futuros ou tabelas de taxas.`;
+async function importPdf(f){
+  const key = localStorage.getItem('geminiKey');
+  if (!key) return openSheet(`<h3>📄 Fatura em PDF</h3><div class="note">Para ler PDF o app usa a IA do Gemini (grátis). Configure a chave em Ajustes → IA.</div>
+    <div class="small mute" style="margin-top:8px">Sem a chave: exporte a fatura em CSV no app do banco (o C6 tem) e importe o CSV.</div>
+    <div class="actions"><button class="ghost" onclick="closeSheet()">Fechar</button><button onclick="goAjustes('ia')">Configurar a IA</button></div>`);
+  if (f.size > 15e6) return toast('PDF grande demais (máximo 15 MB)');
+  openSheet(`<h3>📄 Lendo a fatura</h3><div id="pdfMsg" class="note">🤖 A IA está lendo ${esc(f.name)}… pode levar uns 20 segundos.</div>`);
+  const b64 = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = no; r.readAsDataURL(f); });
+  let out = '';
+  try{ out = await geminiCall([{parts: [{text: PDF_PROMPT}, {inline_data: {mime_type: 'application/pdf', data: b64}}]}]); }
+  catch(e){ const m = $('#pdfMsg'); if (m) m.innerHTML = `<span class="bad">Não deu certo: ${esc(e.message)}</span>`; return; }
+  const due = (String(out).match(/VENCIMENTO\s*;\s*(\d{4}-\d{2}-\d{2})/i) || [])[1];
+  const csv = cleanAIText(out);
+  if (!csv || csv.split('\n').length < 2){ const m = $('#pdfMsg'); if (m) m.innerHTML = '<span class="bad">A IA não encontrou lançamentos nesse PDF.</span>'; return; }
+  closeSheet(); readImport(`Fatura_${due || today()} (PDF)`, csv);
 }
 function decodeBytes(u8){ let t = new TextDecoder('utf-8').decode(u8); if (t.includes('�')) t = new TextDecoder('windows-1252').decode(u8); return t; }
 window.receiveSharedFile = (name, b64) => {
