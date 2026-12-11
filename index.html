@@ -134,7 +134,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.10-23';
+const APP_VERSION = '2026.12.10-24';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -254,12 +254,16 @@ function applyOp(d, op){
     case 'settings': d.settings = {...d.settings, ...p}; break;
     case 'merchantAuto': if ((d.merchants || {})[p.key]) d.merchants = {...d.merchants, [p.key]: {...d.merchants[p.key], auto: p.auto}}; break;
     case 'delMerchant': d.merchants = {...(d.merchants || {})}; delete d.merchants[p.key]; break;
+    case 'merchantsAuto':                                  // vários de uma vez: fixa a categoria atual e liga/desliga o automático
+      d.merchants = {...(d.merchants || {})};
+      for (const m of p.items || []) d.merchants[m.key] = {...(d.merchants[m.key] || {}), name: m.name, category: m.category, auto: p.auto};
+      break;
   }
   return d;
 }
 function opLabel(op){
   const p = op.p, n = k => D().people[k]?.name || k;
-  return ({tx:`Lançamento: ${p.desc || ''} ${brl(p.amount)}`, delTx:'Remove lançamento', voidTx:'Desconsidera lançamento', archived:`Move ${(p.years || []).join(', ')} para o arquivo por ano`, unvoidTx:'Volta a considerar lançamento', delVoided:'Apaga desconsiderado de vez', income:`Renda de ${n(p.person)}`,
+  return ({tx:`Lançamento: ${p.desc || ''} ${brl(p.amount)}`, delTx:'Remove lançamento', voidTx:'Desconsidera lançamento', merchantsAuto:`${(p.items || []).length} estabelecimento(s) ${p.auto ? 'automáticos' : 'manuais'}`, archived:`Move ${(p.years || []).join(', ')} para o arquivo por ano`, unvoidTx:'Volta a considerar lançamento', delVoided:'Apaga desconsiderado de vez', income:`Renda de ${n(p.person)}`,
     fixed:`Despesa fixa: ${p.desc || ''}`, card:`Cartão: ${p.name || ''}`, settle:`Acerto ${brl(p.amount)}`,
     saving:`Reserva ${brl(p.amount)}`, people:'Nomes', reset: p.scope === 'all' ? 'RESET: apagou todos os dados' : p.from || p.to || p.person ? `RESET: apagou movimentações${p.person ? ' de ' + n(p.person) : ''}${p.from ? ` de ${p.from} a ${p.to}` : ''}` : 'RESET: apagou lançamentos, acertos e reservas'})[op.t] || op.t;
 }
@@ -1696,12 +1700,18 @@ function merchantList(){
 const unclassified = () => merchantList().filter(m => !m.defined && m.category === 'outros');
 let mQ = '';
 function openMerchants(){
+  if (!window._mBack) mSel = null;
   const draw = () => {
     const q = merchantKey(mQ);
     const list = merchantList().filter(m => !q || m.key.includes(q))
       .sort((x, y) => ((x.category === 'outros' && !x.defined) ? 0 : 1) - ((y.category === 'outros' && !y.defined) ? 0 : 1) || y.count - x.count);
-    $('#mList').innerHTML = list.length ? list.map(m => { const c = catOf(m.category), pend = m.category === 'outros' && !m.defined;
-      return `<div class="tx" data-mkey="${esc(m.key)}" onclick="openMerchant('${esc(m.key)}')"><div class="em">${c.icon}</div><div class="mid"><div>${esc(m.name)}</div>
+    window._mVisible = list.map(m => m.key);
+    const bar = $('#mSelBar');
+    if (bar) bar.innerHTML = mSel ? `<div class="row" style="padding:6px 0"><b>${mSel.size} selecionado(s)</b><span><button class="ghost sm" onclick="mSelAll()">${list.every(m => mSel.has(m.key)) && list.length ? 'Limpar' : 'Todos'}</button> <button class="ghost sm" onclick="mSel=null;window._drawM()">Cancelar</button></span></div>
+      <div class="seg"><button class="chip" onclick="bulkAuto(true)">⚡ Lançar sozinho</button><button class="chip" onclick="bulkAuto(false)">✋ Manual</button></div>`
+      : `<div style="text-align:right"><button class="ghost sm" onclick="mSel=new Set();window._drawM()">☑️ Selecionar vários</button></div>`;
+    $('#mList').innerHTML = list.length ? list.map(m => { const c = catOf(m.category), pend = m.category === 'outros' && !m.defined, on = mSel && mSel.has(m.key);
+      return `<div class="tx" data-mkey="${esc(m.key)}" onclick="${mSel ? `mToggle('${esc(m.key)}')` : `openMerchant('${esc(m.key)}')`}" ${on ? 'style="background:color-mix(in srgb, var(--pri) 16%, transparent);border-radius:10px"' : ''}><div class="em">${mSel ? (on ? '☑️' : '⬜') : c.icon}</div><div class="mid"><div>${esc(m.name)}</div>
         <div class="small mute">${m.count} compra(s) · ${brl(m.total)}</div></div>
         <div style="text-align:right"><div class="small ${pend ? 'warn' : ''}">${pend ? 'classificar' : esc(c.name)}</div><div class="small mute">${m.defined ? '📌 fixo' + (isAndroidApp ? (m.auto ? ' · ⚡ auto' : ' · ✋ manual') : '') : pend ? '' : 'aprendido'}</div></div></div>`; }).join('')
       : '<div class="empty">Nenhum estabelecimento ainda. Eles aparecem aqui conforme vocês lançam.</div>';
@@ -1709,6 +1719,7 @@ function openMerchants(){
   openSheet(`<h3>Estabelecimentos</h3>
     <div class="small mute" style="margin-bottom:8px">Defina a categoria de cada empresa uma vez. As próximas compras nela já vêm classificadas. 📌 = definido por vocês; "aprendido" = categoria usada da última vez.</div>
     <input placeholder="🔎 Buscar" value="${esc(mQ)}" oninput="mQ=this.value;window._drawM()" style="margin-bottom:6px">
+    <div id="mSelBar" style="position:sticky;top:-16px;background:var(--card);z-index:2;padding-bottom:4px"></div>
     <div id="mList"></div>`);
   window._drawM = draw; draw();
   // voltando da edição: volta para a mesma posição da lista e destaca o que foi editado
@@ -1720,6 +1731,18 @@ function openMerchants(){
       if (rb.top < box.top || rb.bottom > box.bottom) row.scrollIntoView({block: 'center'});
       row.style.transition = 'background .8s'; row.style.background = 'color-mix(in srgb, var(--pri) 18%, transparent)'; setTimeout(() => row.style.background = '', 900); }
   });
+}
+let mSel = null;                                     // estabelecimentos marcados no modo "selecionar vários"
+function mToggle(key){ mSel.has(key) ? mSel.delete(key) : mSel.add(key); const top = $('#sheetBody').scrollTop; window._drawM(); $('#sheetBody').scrollTop = top; }
+function mSelAll(){ const vis = window._mVisible || [], all = vis.length && vis.every(k => mSel.has(k)); vis.forEach(k => all ? mSel.delete(k) : mSel.add(k)); const top = $('#sheetBody').scrollTop; window._drawM(); $('#sheetBody').scrollTop = top; }
+function bulkAuto(auto){
+  if (!mSel || !mSel.size) return toast('Marque pelo menos um estabelecimento');
+  const ms = merchantList().filter(m => mSel.has(m.key));
+  const ok = ms.filter(m => !(m.category === 'outros' && !m.defined)), skip = ms.length - ok.length;
+  if (!ok.length) return toast('Classifique a categoria antes (os marcados estão sem categoria)');
+  dispatch('merchantsAuto', {auto, items: ok.map(m => ({key: m.key, name: m.name, category: m.category}))});
+  mSel = null; const top = $('#sheetBody').scrollTop; window._drawM(); $('#sheetBody').scrollTop = top;
+  toast(`${ok.length} ${auto ? 'vão ser lançados sozinhos ⚡' : 'ficam manuais ✋'}${skip ? ` · ${skip} sem categoria ficaram de fora` : ''}`);
 }
 function openMerchant(key){
   const m = merchantList().find(x => x.key === key); if (!m) return;
