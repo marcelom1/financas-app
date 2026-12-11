@@ -134,7 +134,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.10-27';
+const APP_VERSION = '2026.12.11-1';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1303,7 +1303,13 @@ const autoLog = () => lsGet('autoLaunched');
    do mesmo valor chegam de apps diferentes em até 15 minutos. Vão para "Ignoradas", de onde dá para recuperar. */
 function selfTransfers(bg){
   if (!isAndroidApp || !cfg || cfg.demo) return 0;
-  const items = notifPending().map(it => ({it, p: parseNotif(it.text, it.app)})).filter(x => x.p.amount && !x.p.partner && !x.p.card && !x.it.kept);
+  const all = notifPending().map(it => ({it, p: parseNotif(it.text, it.app)})).filter(x => !x.it.kept);
+  const bills = all.filter(x => x.p.bill);
+  if (bills.length){
+    keepIgnored(bills.map(x => ({...x.it, reason: 'bill'}))); bills.forEach(x => removeNotif(x.it.id));
+    if (!bg) toast(`🧾 Aviso de fatura ignorado (não é compra)`, {label: 'Ver', fn: () => { tab = 'extrato'; extrMode = 'inbox'; render(); }});
+  }
+  const items = all.filter(x => !x.p.bill && x.p.amount && !x.p.partner && !x.p.card);
   const drop = new Map();
   items.filter(x => x.p.self).forEach(x => drop.set(x.it.id, x.it));
   for (const o of items.filter(x => x.p.dir === 'out' && !drop.has(x.it.id))){
@@ -2504,6 +2510,8 @@ function parseNotif(raw, appName){
   if (out.partner) out.settleFrom = out.dir === 'in' ? other : me;
   // transferência para você mesmo (outra conta sua, caixinha, investimento): não é gasto nem entrada
   const meFirst = norm(pname(me).split(' ')[0]), partyFirst = norm(String(out.party || '').split(' ')[0]);
+  // aviso de fatura (fechou, vence, débito agendado, fatura paga): não é compra; as compras já entram uma a uma
+  out.bill = /fatura\b[^.]{0,60}\b(fechou|fechad[ao]|vence|vencimento|dispon[ií]vel|d[eé]bito agendado|agendad[ao]|foi paga|paga com sucesso|em aberto|est[aá] aberta|fecha (hoje|amanh[aã]))|(pagamento|pagou|pague) (da|de|sua) fatura|fatura (do cart[aã]o )?(de [a-zç]+ )?(j[aá] )?est[aá] dispon[ií]vel/i.test(text);
   out.self = !out.partner && !card && ((meFirst.length >= 3 && partyFirst === meFirst) ||
     /entre (suas|minhas) contas|para (voc[eê]|sua conta|si) mesm[oa]|mesma titularidade|guardou (na|no|em)|(na|para a|pra) (sua )?(caixinha|cofrinho)|aplica[cç][aã]o (realizada|feita)|investiu/i.test(text));
   if (out.dir === 'in' && !out.partner) out._warn = 'Parece um dinheiro <b>recebido</b>, não um gasto. Confira antes de salvar.';
@@ -2687,7 +2695,7 @@ function vInbox(){
           ${exists ? `<button class="ghost sm" onclick="undoAuto('${esc(x.txId)}')">Desfazer</button>` : ''}</div>`; }).join('') : '<div class="empty">Nenhuma ainda.</div>'}</div>
     <div class="card"><h2>🗑️ Ignoradas (últimos 30 dias)</h2>
       ${ign.length ? ign.map(it => { const p = parseNotif(it.text, it.app);
-        return `<div class="row"><div style="min-width:0;flex:1;user-select:none;-webkit-user-select:none;touch-action:manipulation" onpointerdown="tapIgnored('${esc(it.id)}')"><div>${it.reason === 'self' ? '<span class="small ok">↔️ entre suas contas</span> ' : ''}<b>${p.amount ? brl(p.amount) : '?'}</b> ${it.reason === 'self' ? (p.dir === 'in' ? 'entrou' : 'saiu') + (p.party ? ' · ' + esc(p.party) : '') : esc(p.desc || p.party || '')}</div>
+        return `<div class="row"><div style="min-width:0;flex:1;user-select:none;-webkit-user-select:none;touch-action:manipulation" onpointerdown="tapIgnored('${esc(it.id)}')"><div>${it.reason === 'self' ? '<span class="small ok">↔️ entre suas contas</span> ' : it.reason === 'bill' ? '<span class="small ok">🧾 aviso de fatura</span> ' : ''}<b>${p.amount ? brl(p.amount) : '?'}</b> ${it.reason === 'self' ? (p.dir === 'in' ? 'entrou' : 'saiu') + (p.party ? ' · ' + esc(p.party) : '') : esc(p.desc || p.party || '')}</div>
           <div class="small mute">${esc(it.app)} · ${fmtWhen(it.time)}</div></div>
           <button class="sm" onclick="restoreNotif(['${esc(it.id)}']);toast('Voltou para Aguardando você')">Recuperar</button></div>`; }).join('') : '<div class="empty">Nenhuma ignorada.</div>'}</div>`;
 }
