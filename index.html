@@ -134,7 +134,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.10-26';
+const APP_VERSION = '2026.12.10-27';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -787,25 +787,28 @@ function catChips(name, cur){
       <select id="ncp_${name}" style="margin-top:6px;font-size:14px;padding:8px"></select></div>`;
 }
 function subRow(name, top, cur){
-  const subs = top ? subsOf(top) : []; if (!subs.length) return '';
-  return `<div class="small mute" style="margin:10px 0 6px">Subcategoria de ${esc(catById(top)?.name || '')}</div>` +
-    chips(name + '_sub', [['', 'Geral'], ...subs.map(s => [s.id, esc(s.icon) + ' ' + esc(s.name)])], cur && cur !== top ? cur : '');
+  if (!top || !catById(top)) return '';
+  const subs = subsOf(top), add = `<button type="button" class="chip" style="border-style:dashed" onclick="newCatInline('${name}', '${esc(top)}')">➕ Nova</button>`;
+  if (!subs.length) return `<div style="margin-top:6px"><a href="#" class="small" style="color:var(--pri)" onclick="newCatInline('${name}', '${esc(top)}');return false">➕ Criar subcategoria de ${esc(catById(top).name)}</a></div>`;
+  const row = chips(name + '_sub', [['', 'Geral'], ...subs.map(s => [s.id, esc(s.icon) + ' ' + esc(s.name)])], cur && cur !== top ? cur : '');
+  return `<div class="small mute" style="margin:10px 0 6px">Subcategoria de ${esc(catById(top).name)}</div>` + row.slice(0, -6) + add + '</div>';
 }
-function newCatInline(name){
+function newCatInline(name, parent){
   const f = $('#nc_' + name); f.style.display = 'block';
-  const top = document.querySelector(`[data-name="${name}"] .chip.on`)?.dataset.v || '';
-  $('#ncp_' + name).innerHTML = `<option value="">Categoria principal</option>` + tops().map(c => `<option value="${esc(c.id)}" ${c.id === top && subsOf(top).length ? 'selected' : ''}>Dentro de ${esc(c.icon)} ${esc(c.name)}</option>`).join('');
-  $('#ncn_' + name).focus();
+  // "➕ Nova" das subcategorias já vem com a categoria de cima escolhida; o das categorias cria uma principal
+  $('#ncp_' + name).innerHTML = `<option value="">Categoria principal</option>` + tops().map(c => `<option value="${esc(c.id)}" ${c.id === parent ? 'selected' : ''}>Subcategoria de ${esc(c.icon)} ${esc(c.name)}</option>`).join('');
+  $('#ncn_' + name).placeholder = parent ? `Nome da nova subcategoria de ${catById(parent)?.name || ''}` : 'Nome da nova categoria';
+  $('#ncn_' + name).focus(); f.scrollIntoView({behavior: 'smooth', block: 'center'});
 }
 function createCatInline(name){
   const nm = $('#ncn_' + name).value.trim(); if (!nm) return toast('Digite o nome da categoria');
-  const same = D().categories.find(c => c.name.toLowerCase() === nm.toLowerCase());
-  const id = same ? same.id : uid();
   const parent = $('#ncp_' + name)?.value || '';
+  const same = D().categories.find(c => c.name.toLowerCase() === nm.toLowerCase() && (c.parent || '') === parent) ;
+  const id = same ? same.id : uid();
   if (!same) dispatch('cat', {id, name: nm, icon: $('#nci_' + name).value.trim() || '🏷️', ...(parent ? {parent} : {})});
   $('#cc_' + name).outerHTML = catChips(name, id).split('<div id="nc_')[0];
   $('#nc_' + name).style.display = 'none'; $('#ncn_' + name).value = '';
-  toast(same ? 'Essa categoria já existia, selecionei ela' : `Categoria "${nm}" criada`);
+  toast(same ? 'Essa categoria já existia, selecionei ela' : parent ? `Subcategoria "${nm}" criada em ${catById(parent)?.name || ''}` : `Categoria "${nm}" criada`);
 }
 
 function setChip(name, v){
