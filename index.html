@@ -134,7 +134,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.11-3';
+const APP_VERSION = '2026.12.12-1';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1304,12 +1304,12 @@ const autoLog = () => lsGet('autoLaunched');
 function selfTransfers(bg){
   if (!isAndroidApp || !cfg || cfg.demo) return 0;
   const all = notifPending().map(it => ({it, p: parseNotif(it.text, it.app)})).filter(x => !x.it.kept);
-  const bills = all.filter(x => x.p.bill);
+  const bills = all.filter(x => x.p.bill || x.p.promo);
   if (bills.length){
-    keepIgnored(bills.map(x => ({...x.it, reason: 'bill'}))); bills.forEach(x => removeNotif(x.it.id));
-    if (!bg) toast(`🧾 Aviso de fatura ignorado (não é compra)`, {label: 'Ver', fn: () => { tab = 'extrato'; extrMode = 'inbox'; render(); }});
+    keepIgnored(bills.map(x => ({...x.it, reason: x.p.bill ? 'bill' : 'promo'}))); bills.forEach(x => removeNotif(x.it.id));
+    if (!bg) toast(bills.every(x => x.p.promo) ? '📣 Propaganda do banco ignorada' : '🧾 Aviso de fatura ignorado (não é compra)', {label: 'Ver', fn: () => { tab = 'extrato'; extrMode = 'inbox'; render(); }});
   }
-  const items = all.filter(x => !x.p.bill && x.p.amount && !x.p.partner && !x.p.card);
+  const items = all.filter(x => !x.p.bill && !x.p.promo && x.p.amount && !x.p.partner && !x.p.card);
   const drop = new Map();
   items.filter(x => x.p.self).forEach(x => drop.set(x.it.id, x.it));
   for (const o of items.filter(x => x.p.dir === 'out' && !drop.has(x.it.id))){
@@ -2571,6 +2571,9 @@ function parseNotif(raw, appName){
   const meFirst = norm(pname(me).split(' ')[0]), partyFirst = norm(String(out.party || '').split(' ')[0]);
   // aviso de fatura (fechou, vence, débito agendado, fatura paga): não é compra; as compras já entram uma a uma
   out.bill = /fatura\b[^.]{0,60}\b(fechou|fechad[ao]|vence|vencimento|dispon[ií]vel|d[eé]bito agendado|agendad[ao]|foi paga|paga com sucesso|em aberto|est[aá] aberta|fecha (hoje|amanh[aã]))|(pagamento|pagou|pague) (da|de|sua) fatura|fatura (do cart[aã]o )?(de [a-zç]+ )?(j[aá] )?est[aá] dispon[ií]vel/i.test(text);
+  // propaganda do banco (ofertas, cartão novo, empréstimo, cashback...): não tem compra nenhuma
+  const moved = /compra (aprovada|de r\$|realizada|no (cr[eé]dito|d[eé]bito))|aprovad[ao] (em|no|na|para)|voc[eê] (pagou|enviou|recebeu|transferiu|comprou|gastou)|pagamento (realizado|efetuado|aprovado|confirmado|recebido)|pix (enviado|recebido|realizado|agendado)|transfer[eê]ncia (enviada|recebida|realizada)|d[eé]bito (realizado|efetuado|em conta)|saque|compra parcelada/i.test(text);
+  out.promo = !moved && /pe[cç]a (o|j[aá]) (seu|sua)|\b\d+\s?% (off|de desconto|de cashback)|r\$ ?[\d.,]+ off|\boff\b na|anuidade gr[aá]tis|cashback|cupo[mn]|promo[cç][aã]o|oferta|aproveite|n[aã]o perca|frete gr[aá]tis|black friday|pr[eé]-aprovad|empr[eé]stimo|simule|limite (dispon[ií]vel )?(aumentou|maior|extra)|convide|indique|sorteio|concorra|conhe[cç]a|baixe o app|saiba mais|confira|novidade|vejo grandes compras/i.test(text);
   out.self = !out.partner && !card && ((meFirst.length >= 3 && partyFirst === meFirst) ||
     /entre (suas|minhas) contas|para (voc[eê]|sua conta|si) mesm[oa]|mesma titularidade|guardou (na|no|em)|(na|para a|pra) (sua )?(caixinha|cofrinho)|aplica[cç][aã]o (realizada|feita)|investiu/i.test(text));
   if (out.dir === 'in' && !out.partner) out._warn = 'Parece um dinheiro <b>recebido</b>, não um gasto. Confira antes de salvar.';
@@ -2754,7 +2757,7 @@ function vInbox(){
           ${exists ? `<button class="ghost sm" onclick="undoAuto('${esc(x.txId)}')">Desfazer</button>` : ''}</div>`; }).join('') : '<div class="empty">Nenhuma ainda.</div>'}</div>
     <div class="card"><h2>🗑️ Ignoradas (últimos 30 dias)</h2>
       ${ign.length ? ign.map(it => { const p = parseNotif(it.text, it.app);
-        return `<div class="row"><div style="min-width:0;flex:1;user-select:none;-webkit-user-select:none;touch-action:manipulation" onpointerdown="tapIgnored('${esc(it.id)}')"><div>${it.reason === 'self' ? '<span class="small ok">↔️ entre suas contas</span> ' : it.reason === 'bill' ? '<span class="small ok">🧾 aviso de fatura</span> ' : ''}<b>${p.amount ? brl(p.amount) : '?'}</b> ${it.reason === 'self' ? (p.dir === 'in' ? 'entrou' : 'saiu') + (p.party ? ' · ' + esc(p.party) : '') : esc(p.desc || p.party || '')}</div>
+        return `<div class="row"><div style="min-width:0;flex:1;user-select:none;-webkit-user-select:none;touch-action:manipulation" onpointerdown="tapIgnored('${esc(it.id)}')"><div>${it.reason === 'self' ? '<span class="small ok">↔️ entre suas contas</span> ' : it.reason === 'bill' ? '<span class="small ok">🧾 aviso de fatura</span> ' : it.reason === 'promo' ? '<span class="small ok">📣 propaganda</span> ' : ''}<b>${p.amount ? brl(p.amount) : '?'}</b> ${it.reason === 'self' ? (p.dir === 'in' ? 'entrou' : 'saiu') + (p.party ? ' · ' + esc(p.party) : '') : esc(p.desc || p.party || '')}</div>
           <div class="small mute">${esc(it.app)} · ${fmtWhen(it.time)}</div></div>
           <button class="sm" onclick="restoreNotif(['${esc(it.id)}']);toast('Voltou para Aguardando você')">Recuperar</button></div>`; }).join('') : '<div class="empty">Nenhuma ignorada.</div>'}</div>`;
 }
