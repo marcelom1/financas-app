@@ -134,7 +134,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.11-2';
+const APP_VERSION = '2026.12.11-3';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1792,26 +1792,53 @@ function merchantList(){
 }
 const unclassified = () => merchantList().filter(m => !m.defined && m.category === 'outros');
 let mQ = '';
+/* organizar a lista de estabelecimentos (fica salvo neste celular) */
+const MSORTS = [['uso', '↕ Mais usados'], ['az', '↕ A a Z'], ['cat', '↕ Por categoria'], ['tipo', '↕ Automático / manual'], ['valor', '↕ Maior gasto'], ['recente', '↕ Mais recentes']];
+let mSort = (() => { const v = localStorage.getItem('mSort'); return MSORTS.some(o => o[0] === v) ? v : 'uso'; })();
+const mPend = m => m.category === 'outros' && !m.defined;
+const mTipo = m => mPend(m) ? 0 : m.defined ? (m.auto ? 1 : 2) : 3;
+const mTipoName = ['⚠️ Classificar', '⚡ Lançam sozinhos', '✋ Manuais', '💭 Aprendidos (categoria da última compra)'];
+const byName = (x, y) => x.name.localeCompare(y.name, 'pt-BR', {sensitivity: 'base'});
+function mSorter(k){
+  const pendFirst = (x, y) => (mPend(x) ? 0 : 1) - (mPend(y) ? 0 : 1);
+  return ({
+    uso: (x, y) => pendFirst(x, y) || y.count - x.count || byName(x, y),
+    az: byName,
+    cat: (x, y) => (mPend(x) ? 0 : 1) - (mPend(y) ? 0 : 1) || catOf(topCat(x.category)).name.localeCompare(catOf(topCat(y.category)).name, 'pt-BR') || catLabel(x.category).localeCompare(catLabel(y.category), 'pt-BR') || byName(x, y),
+    tipo: (x, y) => mTipo(x) - mTipo(y) || byName(x, y),
+    valor: (x, y) => y.total - x.total || byName(x, y),
+    recente: (x, y) => String(y.last || '').localeCompare(String(x.last || '')) || byName(x, y)})[k] || ((x, y) => 0);
+}
+function mGroupOf(k){
+  if (k === 'cat') return m => mPend(m) ? '⚠️ Classificar' : catOf(topCat(m.category)).icon + ' ' + esc(catOf(topCat(m.category)).name);
+  if (k === 'tipo') return m => mTipoName[mTipo(m)];
+  if (k === 'az') return m => (m.name || '?').normalize('NFD').replace(/[\u0300-\u036f]/g, '').charAt(0).toUpperCase();
+  return null;
+}
 function openMerchants(){
   if (!window._mBack) mSel = null;
   const draw = () => {
     const q = merchantKey(mQ);
-    const list = merchantList().filter(m => !q || m.key.includes(q))
-      .sort((x, y) => ((x.category === 'outros' && !x.defined) ? 0 : 1) - ((y.category === 'outros' && !y.defined) ? 0 : 1) || y.count - x.count);
+    const list = merchantList().filter(m => !q || m.key.includes(q));
+    const grp = mGroupOf(mSort);
+    list.sort(mSorter(mSort));
+    let lastG = null;
     window._mVisible = list.map(m => m.key);
     const bar = $('#mSelBar');
     if (bar) bar.innerHTML = mSel ? `<div class="row" style="padding:6px 0"><b>${mSel.size} selecionado(s)</b><span><button class="ghost sm" onclick="mSelAll()">${list.every(m => mSel.has(m.key)) && list.length ? 'Limpar' : 'Todos'}</button> <button class="ghost sm" onclick="mSel=null;window._drawM()">Cancelar</button></span></div>
       <div class="seg"><button class="chip" onclick="bulkAuto(true)">⚡ Lançar sozinho</button><button class="chip" onclick="bulkAuto(false)">✋ Manual</button></div>`
       : `<div style="text-align:right"><button class="ghost sm" onclick="mSel=new Set();window._drawM()">☑️ Selecionar vários</button></div>`;
     $('#mList').innerHTML = list.length ? list.map(m => { const c = catOf(m.category), pend = m.category === 'outros' && !m.defined, on = mSel && mSel.has(m.key);
-      return `<div class="tx" data-mkey="${esc(m.key)}" onclick="${mSel ? `mToggle('${esc(m.key)}')` : `openMerchant('${esc(m.key)}')`}" ${on ? 'style="background:color-mix(in srgb, var(--pri) 16%, transparent);border-radius:10px"' : ''}><div class="em">${mSel ? (on ? '☑️' : '⬜') : c.icon}</div><div class="mid"><div>${esc(m.name)}</div>
+      const g = grp ? grp(m) : null, head = g && g !== lastG ? `<div class="small mute" style="margin:14px 0 2px;font-weight:600;text-transform:uppercase;letter-spacing:.04em">${g} <span style="font-weight:400">(${list.filter(x => grp(x) === g).length})</span></div>` : ''; lastG = g;
+      return head + `<div class="tx" data-mkey="${esc(m.key)}" onclick="${mSel ? `mToggle('${esc(m.key)}')` : `openMerchant('${esc(m.key)}')`}" ${on ? 'style="background:color-mix(in srgb, var(--pri) 16%, transparent);border-radius:10px"' : ''}><div class="em">${mSel ? (on ? '☑️' : '⬜') : c.icon}</div><div class="mid"><div>${esc(m.name)}</div>
         <div class="small mute">${m.count} compra(s) · ${brl(m.total)}</div></div>
         <div style="text-align:right"><div class="small ${pend ? 'warn' : ''}">${pend ? 'classificar' : esc(c.name)}</div><div class="small mute">${m.defined ? '📌 fixo' + (isAndroidApp ? (m.auto ? ' · ⚡ auto' : ' · ✋ manual') : '') : pend ? '' : 'aprendido'}</div></div></div>`; }).join('')
       : '<div class="empty">Nenhum estabelecimento ainda. Eles aparecem aqui conforme vocês lançam.</div>';
   };
   openSheet(`<h3>Estabelecimentos</h3>
     <div class="small mute" style="margin-bottom:8px">Defina a categoria de cada empresa uma vez. As próximas compras nela já vêm classificadas. 📌 = definido por vocês; "aprendido" = categoria usada da última vez.</div>
-    <input placeholder="🔎 Buscar" value="${esc(mQ)}" oninput="mQ=this.value;window._drawM()" style="margin-bottom:6px">
+    <div style="display:flex;gap:8px;margin-bottom:6px"><input placeholder="🔎 Buscar" value="${esc(mQ)}" oninput="mQ=this.value;window._drawM()" style="flex:1;min-width:0">
+      <select onchange="mSort=this.value;try{localStorage.setItem('mSort',mSort)}catch(e){};window._drawM()" style="width:auto;max-width:44%;flex:0 0 auto;font-size:14px">${MSORTS.map(([v, l]) => `<option value="${v}" ${mSort === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
     <div id="mSelBar" style="position:sticky;top:-16px;background:var(--card);z-index:2;padding-bottom:4px"></div>
     <div id="mList"></div>`);
   window._drawM = draw; draw();
