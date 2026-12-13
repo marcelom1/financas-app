@@ -27,9 +27,10 @@ html,body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.4 system-ui
 body{padding:env(safe-area-inset-top) 0 calc(76px + env(safe-area-inset-bottom))}
 header{position:sticky;top:0;z-index:5;background:var(--bg);padding:12px 16px 8px;display:flex;align-items:center;gap:8px}
 header h1{font-size:18px;margin:0;flex:1}
-#eye{font-size:18px;line-height:1;padding:4px 6px;background:none;border:0;opacity:.75}
-body.hideV #eye{opacity:1}
-.mv{letter-spacing:1px}
+#eye{background:none;border:0;color:var(--ink);padding:6px;border-radius:50%;display:flex;cursor:pointer;font-size:0}
+#eye:active{background:var(--line)}
+body.hideV .mv{filter:blur(7px);user-select:none;-webkit-user-select:none}
+body.hideV input[inputmode=decimal]:not(:focus){color:transparent;text-shadow:0 0 9px var(--ink)}
 #sync{font-size:12px;color:var(--mute);border:1px solid var(--line);border-radius:99px;padding:4px 10px;background:var(--card)}
 main{padding:0 16px 72px;max-width:640px;margin:0 auto}
 .card{background:var(--card);border-radius:var(--r);padding:14px;margin:0 0 12px;border:1px solid var(--line)}
@@ -110,7 +111,7 @@ h3.sub{font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:var(--
 <div id="lock"><img src="icon-192.png" width="64" height="64" style="border-radius:16px" alt=""><b style="font-size:18px">Nossas Finanças</b>
   <div id="lockMsg" class="mute small" style="text-align:center;min-height:18px"></div><div id="lockBody"></div></div>
 <script>try{ const l = JSON.parse(localStorage.getItem('lock') || '{}'); if (l.mode && l.mode !== 'off' && localStorage.getItem('cfg')) document.getElementById('lock').classList.add('on'); }catch(e){}</script>
-<header><h1 id="title">Nossas Finanças</h1><button id="eye" class="iconbtn" onclick="toggleHide()" aria-label="Ocultar valores" title="Ocultar valores">👁</button><span id="sync" onclick="sync(true)">…</span></header>
+<header><h1 id="title">Nossas Finanças</h1><button id="eye" type="button" onclick="toggleHide()" aria-label="Esconder valores" title="Esconder valores"></button><span id="sync" onclick="sync(true)">…</span></header>
 <main id="app"></main>
 <button id="fab" onclick="openTx()" aria-label="Novo lançamento">+</button>
 <nav id="nav">
@@ -2905,38 +2906,40 @@ try{ window.Android && typeof Android.ready === 'function' && Android.ready(); }
 setTimeout(nativeBackup, 1500);
 if (cfg && lockCfg().mode !== 'off') lockNow();
 /* ================= ocultar valores (olhinho) =================
-   Troca todo "R$ 1.234,56" que aparece na tela por "R$ •••••" (telas, janelas, avisos). Os números de verdade
-   ficam guardados no próprio elemento e voltam ao tocar de novo. Campos de digitar não mudam. */
+   Igual ao app de ordens de serviço: cada "R$ 1.234,56" da tela fica num <span class="mv"> e, com o olho fechado,
+   aparece borrado (telas, janelas, avisos). Campos de valor também ficam borrados até tocar neles. */
 const MONEY_RE = /-?R\$[\s\u00a0]*-?\d[\d.]*(?:,\d{1,2})?/g;
-let hideValues = localStorage.getItem('hideValues') === '1', _mvObs = null;
-function maskNode(root){
+const EYE_OPEN = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+const EYE_CLOSED = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
+let hideValues = localStorage.getItem('hideValues') === '1';
+function markMoney(root){
   const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {acceptNode: n =>
-    !n.parentElement || n.parentElement.closest('script,style,textarea,option,.mv') ? NodeFilter.FILTER_REJECT
-    : (MONEY_RE.lastIndex = 0, MONEY_RE.test(n.nodeValue)) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP});
+    !n.parentElement || n.parentElement.closest('script,style,textarea,option,.mv') || !n.nodeValue.includes('R$') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT});
   const list = []; while (w.nextNode()) list.push(w.currentNode);
   for (const n of list){
-    const f = document.createDocumentFragment(), t = n.nodeValue; let last = 0; MONEY_RE.lastIndex = 0;
+    const t = n.nodeValue; MONEY_RE.lastIndex = 0; if (!MONEY_RE.test(t)) continue;
+    const f = document.createDocumentFragment(); let last = 0; MONEY_RE.lastIndex = 0;
     for (const m of t.matchAll(MONEY_RE)){
       if (m.index > last) f.append(t.slice(last, m.index));
-      const sp = document.createElement('span'); sp.className = 'mv'; sp.dataset.v = m[0]; sp.textContent = 'R$ •••••'; f.append(sp);
+      const sp = document.createElement('span'); sp.className = 'mv'; sp.textContent = m[0]; f.append(sp);
       last = m.index + m[0].length;
     }
     if (last < t.length) f.append(t.slice(last));
     n.replaceWith(f);
   }
 }
-function unmaskAll(){ document.querySelectorAll('.mv').forEach(sp => sp.replaceWith(sp.dataset.v)); document.body.normalize(); }
 function applyHide(){
   document.body.classList.toggle('hideV', hideValues);
-  const eye = $('#eye'); eye.textContent = hideValues ? '🙈' : '👁'; eye.title = eye.ariaLabel = hideValues ? 'Mostrar valores' : 'Ocultar valores';
-  if (hideValues){
-    maskNode(document.body);
-    if (!_mvObs){ _mvObs = new MutationObserver(ms => { if (!hideValues) return;
-      for (const m of ms){ if (m.type === 'characterData') m.target.parentNode && maskNode(m.target.parentNode); else m.addedNodes.forEach(n => n.nodeType === 3 ? n.parentNode && maskNode(n.parentNode) : n.nodeType === 1 && maskNode(n)); } });
-      _mvObs.observe(document.body, {childList: true, subtree: true, characterData: true}); }
-  } else { _mvObs?.disconnect(); _mvObs = null; unmaskAll(); }
+  const eye = $('#eye'); eye.innerHTML = hideValues ? EYE_CLOSED : EYE_OPEN;
+  eye.title = hideValues ? 'Mostrar valores' : 'Esconder valores'; eye.setAttribute('aria-label', eye.title); eye.setAttribute('aria-pressed', String(hideValues));
 }
 function toggleHide(){ hideValues = !hideValues; localStorage.setItem('hideValues', hideValues ? '1' : '0'); nativeBackup(); applyHide(); }
+{ // marca os valores sempre que a tela muda
+  const OPC = {childList: true, subtree: true, characterData: true}; let queued = false;
+  const obs = new MutationObserver(() => { if (queued) return; queued = true;
+    queueMicrotask(() => { queued = false; obs.disconnect(); markMoney(document.body); obs.observe(document.body, OPC); }); });
+  markMoney(document.body); obs.observe(document.body, OPC);
+}
 applyHide();
 
 if (cfg){ start(); setTimeout(handleIncoming, 50); setTimeout(() => autoProcess(), 2500); cfg.demo ? setSync('modo demo') : (setSync(pending.length ? `⚠ ${pending.length} pendente(s)` : '…'), sync()); } else render();
