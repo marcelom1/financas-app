@@ -385,11 +385,15 @@ async function loadRemote(){
 }
 
 let syncing = false, syncAgain = false, authError = false;
+/* conflito: o outro celular salvou junto 4 vezes seguidas. Nada se perde (fica na fila); tenta de novo sozinho, cada vez esperando mais */
+let conflicts = 0, conflictT = null;
+const CONFLICT_WAIT = [5, 15, 30, 60, 120];   // segundos
 async function sync(manual){
   if (!cfg) return;
   if (cfg.demo){ base = view; pending = []; persist(); setSync('modo demo'); return; }
   if (syncing){ syncAgain = true; return; }
   syncing = true; setSync('⟳ sincronizando');
+  let conflict = false;
   try{
     for (let tent = 0; tent < 4; tent++){
       const remote = await loadRemote();
@@ -399,16 +403,28 @@ async function sync(manual){
       if (!batch.length && remote.data){ base = remote.data; sha = remote.sha; break; }
       const msg = batch.length ? batch.map(opLabel).slice(0, 5).join(' | ') + ` [${cfg.me ? D().people[cfg.me].name : 'app'}]` : 'Cria arquivo de dados';
       const r = await gh('PUT', {message: msg, content: b64encode(JSON.stringify(d, null, 1)), ...(remote.sha ? {sha: remote.sha} : {})});
-      if (r.status === 409 || r.status === 422){ await new Promise(ok => setTimeout(ok, 500 * (tent + 1))); continue; } // alguém salvou junto: busca de novo e reaplica
+      if (r.status === 409 || r.status === 422){ conflict = tent === 3; if (!conflict) await new Promise(ok => setTimeout(ok, 500 * (tent + 1))); continue; } // alguém salvou junto: busca de novo e reaplica
       if (!r.ok) throw Object.assign(new Error('GitHub respondeu ' + r.status), {status: r.status});
       const j = await r.json(); base = d; sha = j.content.sha;
       pending = pending.slice(batch.length); break;
     }
     try{ if (Date.now() - archChecked > 6 * 3600e3 || (base?.archYears || []).some(y => !arch[y])) await loadArchives(); }catch(e){}
     authError = false; persist(); recompute(); render();
-    setSync(pending.length ? `⚠ ${pending.length} pendente(s)` : '✓ salvo');
-    if (!pending.length && !BG) setTimeout(() => archiveOld().catch(() => {}), 1500);
-    if (manual) toast('Sincronizado');
+    clearTimeout(conflictT); conflictT = null;
+    if (conflict && pending.length){
+      const wait = CONFLICT_WAIT[Math.min(conflicts, CONFLICT_WAIT.length - 1)]; conflicts++;
+      setSync(`⚠ conflito · ${pending.length} pendente(s)`);
+      if (!BG){
+        conflictT = setTimeout(() => { conflictT = null; sync(); }, wait * 1000);
+        if (manual || conflicts === 1) toast(`O outro celular está salvando ao mesmo tempo. Nada foi perdido: tento de novo em ${wait}s`, {label: 'Tentar agora', fn: () => sync(true)});
+      }
+    } else {
+      if (conflicts && !pending.length && !manual) toast('✓ Salvo depois do conflito');
+      conflicts = 0;
+      setSync(pending.length ? `⚠ ${pending.length} pendente(s)` : '✓ salvo');
+      if (!pending.length && !BG) setTimeout(() => archiveOld().catch(() => {}), 1500);
+      if (manual) toast('Sincronizado');
+    }
   }catch(e){
     console.error(e);
     const wasAuth = authError; authError = e.status === 401 || e.status === 403 || e.status === 404;
