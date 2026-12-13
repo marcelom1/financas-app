@@ -147,6 +147,7 @@ const fmtDate = d => d.split('-').reverse().slice(0, 2).join('/');
 function parseMoney(s){                                                // "1.234,56" -> 123456 centavos
   s = String(s || '').replace(/[^\d,.-]/g, '');
   if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
+  else if (/^-?\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '');   // "1.500" / "2.000.000": ponto de milhar, sem centavos
   const v = Math.round(parseFloat(s) * 100); return isNaN(v) ? 0 : v;
 }
 const centsToInput = c => c ? (c / 100).toFixed(2).replace('.', ',') : '';
@@ -841,7 +842,7 @@ function openTx(id, preset){
   openSheet(`<h3>${id ? 'Editar lançamento' : 'Novo lançamento'}</h3>
     ${id ? '' : kindSeg('tx')}
     ${!id && !src ? `<div class="small mute" style="margin:-2px 0 6px">Preencher automático</div><div class="seg" style="margin-bottom:12px"><button type="button" class="chip" onclick="takePhoto()">📸 Foto</button><button type="button" class="chip" onclick="pickPrint()">🖼️ Prints</button><button type="button" class="chip" onclick="pasteNotif()">📋 Colar</button><button type="button" class="chip" onclick="closeSheet();pickImport()">📄 Fatura</button></div>${localStorage.getItem('geminiKey') ? '' : `<div style="text-align:right;margin:-6px 0 8px"><a href="#" onclick="closeSheet();openAI();return false" style="color:var(--pri);font-size:13px">🤖 Vários prints via ChatGPT</a></div>`}` : ''}
-    ${!id && !t.fixedId && fixedOpen(ymOf(today())).length ? `<div style="text-align:right;margin:-6px 0 8px"><a href="#" onclick="pickFixed(null, true);return false" style="color:var(--pri);font-size:13px">📌 É pagamento de conta fixa?</a></div>` : ''}
+    ${!id && !t.fixedId && fixedOpenFor(today()).length ? `<div style="text-align:right;margin:-6px 0 8px"><a href="#" onclick="pickFixed(null, true);return false" style="color:var(--pri);font-size:13px">📌 É pagamento de conta fixa?</a></div>` : ''}
     ${id ? `<div style="text-align:right;margin:0 0 8px"><a href="#" onclick="linkTxFixed('${id}');return false" style="color:var(--pri);font-size:13px">📌 ${t.fixedId ? 'Conta fixa: ' + esc(D().fixed.find(f => f.id === t.fixedId)?.desc || '?') : 'Relacionar a uma conta fixa'}</a></div>` : ''}
     ${src ? `<div class="note" style="margin:0 0 10px">✨ Preenchido a partir ${src === 'print' ? 'do print' : src === 'foto' ? 'da foto (IA)' : src === 'link' ? 'da automação' : src === 'notif' ? 'da notificação do banco' : 'da notificação'}. Confira e toque em Salvar.</div>` : ''}
     ${preset?._warn ? `<div class="note" style="margin:0 0 10px;color:var(--bad)">${preset._warn}</div>` : ''}
@@ -859,6 +860,8 @@ function openTx(id, preset){
     <label>De quem é esse gasto?</label>${chips('split', splitOpts(), t.split)}
     <div class="note" id="splitHint"></div>
     <label>Data</label><input id="f_date" type="date" value="${t.date}">
+    ${(id ? t.fixedId : preset?.fixedId) ? (() => { const cur = t.fixedYm || ymOf(t.date), b = ymOf(t.date), yms = [...new Set([-2, -1, 0, 1].map(n => addMonths(b, n)).concat(cur))].sort();
+      return `<label>Conta de qual mês?</label><select id="f_fixedYm">${yms.map(ym => `<option value="${ym}" ${ym === cur ? 'selected' : ''}>${monthName(ym)}</option>`).join('')}</select>`; })() : ''}
     <div id="dupWarn"></div>
     <div class="actions">${id ? `<button class="danger" onclick="voidTx('${id}')">Desconsiderar</button>` : ''}<button id="txSave" onclick="saveTx('${id || ''}')">Salvar</button></div>`);
   refreshMethod(method);
@@ -898,27 +901,40 @@ function saveTx(id){
     }
   }
   const m = val('method'), isCard = m.startsWith('card:'), old = id ? D().tx.find(x => x.id === id) : window._txExtra || {};
-  const payer = val('payer'), paidA = payer === 'both' ? parseMoney($('#f_paidA').value) || 0 : undefined;
+  const payer = val('payer'), paidA = payer === 'both' ? parseMoney($('#f_paidA').value) || 0 : undefined, fixedYm = $('#f_fixedYm')?.value;
   if (payer === 'both' && !(paidA > 0 && paidA < amount)) return toast(`Informe quanto ${pname('a')} pagou (entre zero e o total)`);
   dispatch('tx', {...old, id: id || uid(), amount, desc: $('#f_desc').value.trim(), category: val('cat'), payer, paidA, split: val('split'),
-    date: $('#f_date').value || today(), method: isCard ? 'Cartão' : m, card: isCard ? m.slice(5) : null, installments: isCard ? Number($('#f_inst').value) : 1});
+    date: $('#f_date').value || today(), method: isCard ? 'Cartão' : m, card: isCard ? m.slice(5) : null, installments: isCard ? Number($('#f_inst').value) : 1, ...(fixedYm && old.fixedId ? {fixedYm} : {})});
   if (!id && window._notifId){ removeNotif(window._notifId); window._notifId = null; }
   closeSheet();
   const firstYm = parts(D().tx.find(t => t.id === (id || D().tx[D().tx.length - 1].id)) || {date: today(), amount: 0})[0]?.ym || ymOf(today());
-  if (!budgetToast(val('cat') || old.category, firstYm)) toast(old.fixedId && !id ? 'Conta marcada como paga' : 'Lançamento salvo');
+  if (!budgetToast(val('cat') || old.category, firstYm)) toast(old.fixedId && !id ? 'Conta marcada como paga' + refNote(fixedYm || old.fixedYm, $('#f_date').value) : 'Lançamento salvo');
 }
 
 /* ===== notificação de pagamento ↔ conta fixa =====
    forte: o nome da notificação já foi ligado à conta (matchKeys); fraco: conta ainda não paga no mês com valor até 10% diferente */
 const fixedPaidIn = ym => new Set(D().tx.filter(t => t.fixedId && t.fixedYm === ym).map(t => t.fixedId));
 const fixedOpen = ym => { const paid = fixedPaidIn(ym); return D().fixed.filter(f => f.active !== false && f.start <= ym && !paid.has(f.id)); };
+/* De qual mês é a conta paga neste dia? Paga com atraso no começo do mês seguinte (ex.: vence 30/12, paga 02/01)
+   é a conta de dezembro: o mês anterior ainda está em aberto, o pagamento veio até 25 dias depois daquele vencimento
+   e antes do vencimento deste mês. Fora disso, é a conta do mês do pagamento. */
+function fixedRefYm(f, date){
+  date = date || today(); const ym = ymOf(date), prev = addMonths(ym, -1);
+  if (!f || f.start > prev || fixedPaidIn(prev).has(f.id)) return ym;
+  const prevDue = new Date(dueDate(prev, Number(f.dueDay)) + 'T12:00'), late = (new Date(date + 'T12:00') - prevDue) / 864e5;
+  return late > 0 && late <= 25 && date < dueDate(ym, Number(f.dueDay)) ? prev : ym;
+}
+/* contas fixas que um pagamento neste dia pode quitar, cada uma com o mês a que se refere */
+const fixedOpenFor = date => D().fixed.filter(f => f.active !== false).map(f => ({f, ym: fixedRefYm(f, date)}))
+  .filter(x => x.f.start <= x.ym && !fixedPaidIn(x.ym).has(x.f.id));
+const refNote = (ym, date) => ym !== ymOf(date || today()) ? ` · conta de ${monthName(ym).toLowerCase()}` : '';
 function fixedMatch(p, date){
   if (!p || !p.amount || p.dir === 'in' || p.partner || p.self) return null;
-  const ym = ymOf(date || p.date || today()), open = fixedOpen(ym), key = merchantKey(p.desc || p.party || '');
-  const strong = key && open.find(f => (f.matchKeys || []).includes(key));
-  if (strong) return {f: strong, strong: true, key, ym};
-  const near = open.filter(f => Math.abs(f.amount - p.amount) <= f.amount * 0.1).sort((x, y) => Math.abs(x.amount - p.amount) - Math.abs(y.amount - p.amount));
-  return near.length ? {f: near[0], strong: false, key, ym} : null;
+  const open = fixedOpenFor(date || p.date || today()), key = merchantKey(p.desc || p.party || '');
+  const strong = key && open.find(x => (x.f.matchKeys || []).includes(key));
+  if (strong) return {f: strong.f, strong: true, key, ym: strong.ym};
+  const near = open.filter(x => Math.abs(x.f.amount - p.amount) <= x.f.amount * 0.1).sort((x, y) => Math.abs(x.f.amount - p.amount) - Math.abs(y.f.amount - p.amount));
+  return near.length ? {f: near[0].f, strong: false, key, ym: near[0].ym} : null;
 }
 function learnFixed(fid, key){
   const f = D().fixed.find(x => x.id === fid); if (!f || !key || (f.matchKeys || []).includes(key)) return;
@@ -934,17 +950,17 @@ function payFixedFrom(fid, p, notifId){
   const date = p.date || today();
   if (notifId) learnFixed(fid, merchantKey(p.desc || p.party || ''));
   openTx(null, {desc: f.desc, amount: p.amount, category: f.category, split: f.split, payer: p.payer || f.payer || cfg.me || 'a',
-    fixedId: f.id, fixedYm: ymOf(date), date, method: p.method, card: p.card, _notifId: notifId || undefined, _src: notifId ? 'notif' : undefined});
+    fixedId: f.id, fixedYm: fixedRefYm(f, date), date, method: p.method, card: p.card, _notifId: notifId || undefined, _src: notifId ? 'notif' : undefined});
 }
 /* escolher a conta fixa na mão: a partir de uma notificação (notifId) ou do formulário de gasto (fromForm) */
 function pickFixed(notifId, fromForm){
   const it = notifId && notifPending().find(x => x.id === notifId), p = it ? {...parseNotif(it.text, it.app)} : null;
   if (p && !p.date) p.date = new Date(it.time).toLocaleDateString('sv-SE');
-  const ym = ymOf(p?.date || (fromForm ? $('#f_date')?.value : '') || today()), open = fixedOpen(ym), paid = D().fixed.filter(f => f.active !== false && !open.includes(f));
+  const date = p?.date || (fromForm ? $('#f_date')?.value : '') || today(), openX = fixedOpenFor(date), open = openX.map(x => x.f), paid = D().fixed.filter(f => f.active !== false && !open.includes(f));
   const form = fromForm ? {amount: parseMoney($('#f_amount').value), date: $('#f_date').value || today(), method: val('method'), payer: val('payer'), desc: $('#f_desc').value} : null;
   window._pickCtx = {notifId, p, form};
   openSheet(`<h3>📌 Qual conta fixa?</h3><div class="small mute" style="margin-bottom:8px">${p ? `${brl(p.amount)} · ${esc(p.desc || p.party || it.app)}` : 'O gasto vira o pagamento da conta escolhida.'}</div>
-    ${open.length ? open.map(f => `<div class="row" onclick="choseFixed('${f.id}')" style="cursor:pointer"><div><div>${catOf(f.category).icon} ${esc(f.desc)}</div><div class="small mute">vence dia ${f.dueDay} · ${brl(f.amount)}</div></div><span class="mute">›</span></div>`).join('')
+    ${openX.length ? openX.map(({f, ym}) => `<div class="row" onclick="choseFixed('${f.id}')" style="cursor:pointer"><div><div>${catOf(f.category).icon} ${esc(f.desc)}</div><div class="small mute">vence dia ${f.dueDay} · ${brl(f.amount)}${refNote(ym, date)}</div></div><span class="mute">›</span></div>`).join('')
       : '<div class="empty">Todas as contas fixas deste mês já estão pagas.</div>'}
     ${paid.length ? `<details style="margin-top:8px"><summary class="small mute" style="cursor:pointer">Já pagas este mês (${paid.length})</summary>${paid.map(f => `<div class="row" onclick="choseFixed('${f.id}')" style="cursor:pointer"><span>${catOf(f.category).icon} ${esc(f.desc)}</span><span class="small mute">paga</span></div>`).join('')}</details>` : ''}
     <div class="actions"><button class="ghost" onclick="${notifId ? `launchNotif('${esc(notifId)}', true)` : 'closeSheet()'}">${notifId ? 'Não é conta fixa' : 'Cancelar'}</button></div>`);
@@ -955,25 +971,26 @@ function choseFixed(fid){
   const f = D().fixed.find(x => x.id === fid); if (!f) return;
   const m = form?.method || '', isCard = m.startsWith('card:');
   if (form?.desc) learnFixed(fid, merchantKey(form.desc));
-  openTx(null, {desc: f.desc, amount: form?.amount || f.amount, category: f.category, split: f.split, payer: form?.payer || f.payer, fixedId: f.id, fixedYm: ymOf(form?.date || today()),
+  openTx(null, {desc: f.desc, amount: form?.amount || f.amount, category: f.category, split: f.split, payer: form?.payer || f.payer, fixedId: f.id, fixedYm: fixedRefYm(f, form?.date || today()),
     date: form?.date || today(), method: isCard ? 'Cartão' : m || 'Pix', card: isCard ? m.slice(5) : null});
 }
 /* lançamento já salvo → ligar a uma conta fixa (ou desligar) */
 function linkTxFixed(txId){
   const t = D().tx.find(x => x.id === txId); if (!t) return;
-  const ym = t.fixedYm || ymOf(t.date), open = fixedOpen(ym);
+  const openX = t.fixedId ? fixedOpen(t.fixedYm || ymOf(t.date)).map(f => ({f, ym: t.fixedYm || ymOf(t.date)})) : fixedOpenFor(t.date), ym = openX[0]?.ym || ymOf(t.date);
   openSheet(`<h3>📌 Relacionar a uma conta fixa</h3><div class="small mute" style="margin-bottom:8px">${brl(t.amount)} · ${esc(t.desc || '')} · ${fmtDate(t.date)}</div>
     ${t.fixedId ? `<div class="note" style="margin-bottom:8px">Hoje é o pagamento de <b>${esc(D().fixed.find(f => f.id === t.fixedId)?.desc || 'conta apagada')}</b>.</div><div class="actions" style="margin-top:0"><button class="ghost" onclick="setTxFixed('${t.id}', null)">Desfazer a relação</button></div>` : ''}
-    ${open.length ? open.map(f => `<div class="row" onclick="setTxFixed('${t.id}','${f.id}')" style="cursor:pointer"><div><div>${catOf(f.category).icon} ${esc(f.desc)}</div><div class="small mute">vence dia ${f.dueDay} · ${brl(f.amount)}</div></div><span class="mute">›</span></div>`).join('') : '<div class="empty">Nenhuma conta fixa a pagar em ' + monthName(ym).toLowerCase() + '.</div>'}
+    ${openX.length ? openX.map(({f, ym}) => `<div class="row" onclick="setTxFixed('${t.id}','${f.id}')" style="cursor:pointer"><div><div>${catOf(f.category).icon} ${esc(f.desc)}</div><div class="small mute">vence dia ${f.dueDay} · ${brl(f.amount)}${refNote(ym, t.date)}</div></div><span class="mute">›</span></div>`).join('') : '<div class="empty">Nenhuma conta fixa a pagar em ' + monthName(ym).toLowerCase() + '.</div>'}
     <div class="actions"><button class="ghost" onclick="openTx('${t.id}')">Voltar</button></div>`);
 }
 function setTxFixed(txId, fid){
   const t = D().tx.find(x => x.id === txId); if (!t) return;
   if (!fid){ const {fixedId, fixedYm, ...rest} = t; dispatch('tx', rest); closeSheet(); return toast('Não é mais pagamento de conta fixa'); }
   const f = D().fixed.find(x => x.id === fid);
-  dispatch('tx', {...t, fixedId: fid, fixedYm: ymOf(t.date), category: f.category, split: f.split});
+  const ym = fixedRefYm(f, t.date);
+  dispatch('tx', {...t, fixedId: fid, fixedYm: ym, category: f.category, split: f.split});
   learnFixed(fid, merchantKey(t.desc || ''));
-  closeSheet(); toast(`Marcada como paga: ${f.desc}`);
+  closeSheet(); toast(`Marcada como paga: ${f.desc}${refNote(ym, t.date)}`);
 }
 function openPayFixed(fid){
   const f = D().fixed.find(x => x.id === fid);
