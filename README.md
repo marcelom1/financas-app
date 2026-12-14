@@ -20,7 +20,7 @@ Um app de finanças só de vocês dois. O app fica no **GitHub Pages** e os dado
 - **Firebase**, projeto `financas-dados`: um documento por item (`tx`, `fixed`, `cards`, `merchants`...) e o resto em `config/main`.
 - Só as contas Google listadas nas **regras do Firestore** (no console do Firebase, fora deste repositório) conseguem ler ou gravar.
 - Os valores de `FIREBASE_CONFIG` no `index.html` não são secretos: quem protege os dados são as regras.
-- Backup: **Ajustes → Dados e conexão → Baixar backup**.
+- Backup: **Ajustes → Backup**. "Baixar backup" salva um arquivo; "Importar backup" adiciona ou atualiza os registros do arquivo, sem apagar os outros (aceita também o `data.json` antigo do GitHub).
 - O repositório `financas-dados` (GitHub) foi usado até dezembro de 2026 e ficou só como cópia antiga.
 
 ## App Android

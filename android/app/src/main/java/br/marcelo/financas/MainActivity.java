@@ -41,7 +41,8 @@ import java.net.URLEncoder;
 public class MainActivity extends Activity {
     /** O app carrega as telas do GitHub Pages: atualizações das telas chegam sem reinstalar. */
     static final String BASE = "https://marcelom1.github.io/financas-app/";
-    private static final int PICK_FILE = 1, TAKE_PHOTO = 3;
+    private static final int PICK_FILE = 1, TAKE_PHOTO = 3, SAVE_FILE = 4;
+    private String pendingSave;    // texto do arquivo esperando o usuário escolher onde salvar
 
     /** Tela aberta no momento (null quando o app está em segundo plano). */
     static MainActivity active;
@@ -297,6 +298,17 @@ public class MainActivity extends Activity {
             fileCallback = null;
             return;
         }
+        if (req == SAVE_FILE) {
+            String text = pendingSave; pendingSave = null;
+            boolean ok = false;
+            if (res == RESULT_OK && data != null && data.getData() != null && text != null) {
+                try (OutputStream out = getContentResolver().openOutputStream(data.getData())) {
+                    out.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8)); ok = true;
+                } catch (Exception e) { ok = false; }
+            }
+            js("window.onFileSaved && onFileSaved(" + (ok ? "true" : (res == RESULT_OK ? "false" : "null")) + ")");
+            return;
+        }
         if (req == PICK_FILE && fileCallback != null) {
             Uri[] result = (res == RESULT_OK && data != null && data.getData() != null) ? new Uri[]{data.getData()} : null;
             fileCallback.onReceiveValue(result);
@@ -318,6 +330,17 @@ public class MainActivity extends Activity {
     }
 
     void js(String code) { runOnUiThread(() -> web.evaluateJavascript(code, null)); }
+
+    /** "Salvar como" do Android (Downloads, Drive...): o WebView não salva downloads sozinho. */
+    void saveFile(String name, String text) {
+        runOnUiThread(() -> {
+            pendingSave = text;
+            Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("application/json").putExtra(Intent.EXTRA_TITLE, name);
+            try { startActivityForResult(i, SAVE_FILE); }
+            catch (Exception e) { pendingSave = null; js("window.onFileSaved && onFileSaved(false)"); }
+        });
+    }
 
     /** Login com Google pela janela nativa (Credential Manager). Devolve o idToken para as telas, que entram no Firebase com ele. */
     void googleSignIn(String webClientId) {
@@ -461,6 +484,7 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface public void authenticate() { runOnUiThread(MainActivity.this::doAuth); }
         @JavascriptInterface public void setReminders(String json) { Reminders.set(MainActivity.this, json); }
+        @JavascriptInterface public void saveFile(String name, String text) { MainActivity.this.saveFile(name, text); }
         @JavascriptInterface public void googleSignIn(String webClientId) { MainActivity.this.googleSignIn(webClientId); }
         @JavascriptInterface public void installUpdate(String assetUrl, String token) {
             new Thread(() -> doUpdate(assetUrl, token)).start();

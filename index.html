@@ -195,6 +195,7 @@ const DEFAULT_CATS = [
   ['assinaturas','📺','Assinaturas'],['pets','🐾','Pets'],['educacao','📚','Educação'],['outros','📦','Outros']
 ].map(([id, icon, name]) => ({id, icon, name}));
 
+const IMPORT_LISTS = ['incomes', 'categories', 'cards', 'fixed', 'tx', 'settlements', 'savings', 'extras', 'moves', 'voided'];
 function emptyData(){
   return {version:1, people:{a:{name:'Pessoa A'}, b:{name:'Pessoa B'}}, incomes:[], categories:DEFAULT_CATS,
           cards:[], fixed:[], tx:[], settlements:[], savings:[], budgets:{}, extras:[], settings:{}, funds:{}, moves:[]};
@@ -215,6 +216,14 @@ function applyOp(d, op){
     case 'voidTx': { const t = d.tx.find(x => x.id === p.id) || p.snap; if (t){ del('tx', p.id); d.voided = [...(d.voided || []).filter(x => x.id !== p.id), {...t, voidAt: p.at, voidBy: p.by}]; } break; }
     case 'unvoidTx': { const t = (d.voided || []).find(x => x.id === p.id); if (t){ d.voided = d.voided.filter(x => x.id !== p.id); const {voidAt, voidBy, ...rest} = t; up('tx', rest); } break; }
     case 'delVoided': d.voided = (d.voided || []).filter(x => x.id !== p.id); break;
+    case 'import': {                                       // backup: adiciona ou atualiza pelo id, sem apagar os outros
+      const f = p.data || {};
+      for (const k of IMPORT_LISTS){ if (!Array.isArray(f[k])) continue; d[k] = d[k] || []; for (const x of f[k]) if (x && x.id != null) up(k, x); }
+      if (f.merchants && typeof f.merchants === 'object') d.merchants = {...(d.merchants || {}), ...f.merchants};
+      if (f.people?.a && f.people?.b) d.people = {...d.people, ...f.people};
+      for (const k of ['budgets', 'settings', 'funds']) if (f[k] && typeof f[k] === 'object' && !Array.isArray(f[k])) d[k] = {...(d[k] || {}), ...f[k]};
+      break;
+    }
     case 'settle': up('settlements', p); break;  case 'delSettle': del('settlements', p.id); break;
     case 'saving': up('savings', p); break;      case 'delSaving': del('savings', p.id); break;
     case 'cat': up('categories', p); break;
@@ -583,14 +592,17 @@ function vAjustes(){
     <div class="seg">${[['dark','🌙 Escuro'],['light','☀️ Claro'],['auto','📱 Do celular']].map(([v, l]) => `<button class="chip ${th === v ? 'on' : ''}" onclick="setTheme('${v}')">${l}</button>`).join('')}</div></div>` + vSecurityCard().replace(/^<div class="card">/, '<div class="grp">'))
   + grp('dados', '💾 Dados e conexão', `versão ${APP_VERSION}`, `<div class="grp"><h3 class="sub">Conexão</h3>
     ${cfg.demo ? '<div>Você está no <b>modo demonstração</b> (dados só neste aparelho).</div>' : vFirebaseCard()}
-    <div class="actions"><button class="ghost" onclick="sync(true)">Sincronizar agora</button><button class="ghost" onclick="exportJson()">Baixar backup</button></div>
+    <div class="actions"><button class="ghost" onclick="sync(true)">Sincronizar agora</button></div>
     <div class="actions"><button class="danger" onclick="disconnect()">Desconectar</button></div>
     <div class="small mute" style="margin-top:8px">Versão das telas: <b>${APP_VERSION}</b></div>
 </div><div class="grp"><h3 class="sub">Apagar dados</h3>
     <div class="small mute">Para limpar os testes ou começar do zero. Vale para os dois celulares.</div>
     <div class="actions"><button class="danger" onclick="openReset('mov')">Apagar movimentações</button></div>
     <div class="actions"><button class="danger" onclick="openReset('all')">Apagar tudo</button></div></div>`)
-  + vAccountCard();
+  + vAccountCard() + `<div class="card"><h2>Backup</h2>
+    <div class="small mute">${cfg.demo ? 'No modo demonstração os dados ficam só neste aparelho.' : 'Os dados ficam guardados no Firebase (Google).'} Se quiser uma cópia extra num arquivo, baixe aqui.
+    "Importar" adiciona ou atualiza os registros do arquivo, sem apagar os outros.</div>
+    <div class="actions"><button class="ghost" onclick="exportJson()">Baixar backup</button><button class="ghost" onclick="pickBackup()">Importar backup</button></div></div>`;
 }
 
 function renderSetup(){
@@ -615,7 +627,32 @@ function setTheme(t){
 }
 function saveCfg(){ nativeBackup(); localStorage.setItem('cfg', JSON.stringify(cfg)); }
 function start(){ $('#nav').style.display = ''; render(); if (isAndroidApp) setTimeout(() => checkAppUpdate(true), 1500); }
-function exportJson(){ const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(D(), null, 1)], {type:'application/json'})); a.download = `financas-backup-${today()}.json`; a.click(); }
+function exportJson(){
+  const name = `financas-backup-${today()}.json`, text = JSON.stringify(D(), null, 1);
+  if (isAndroidApp){
+    if (typeof Android.saveFile !== 'function') return toast('Atualize o app Android para baixar o backup');
+    return Android.saveFile(name, text);
+  }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], {type: 'application/json'})); a.download = name; a.click();
+  toast('Backup baixado');
+}
+window.onFileSaved = ok => toast(ok ? '✓ Backup salvo' : ok === false ? 'Não foi possível salvar o arquivo' : 'Backup cancelado');
+/* importar backup: o arquivo do "Baixar backup" (ou o data.json antigo do GitHub). Adiciona ou atualiza, sem apagar os outros */
+function pickBackup(){
+  const i = document.createElement('input'); i.type = 'file'; i.accept = 'application/json,.json';
+  i.onchange = () => i.files[0] && importBackup(i.files[0]); i.click();
+}
+async function importBackup(f){
+  let j; try{ j = JSON.parse(await f.text()); }catch(e){ return toast('Este arquivo não é um backup do app'); }
+  if (!j || typeof j !== 'object' || !IMPORT_LISTS.some(k => Array.isArray(j[k]))) return toast('Este arquivo não é um backup do app');
+  const cur = new Set(D().tx.map(t => String(t.id))), txs = (j.tx || []).filter(t => t?.id != null);
+  const novos = txs.filter(t => !cur.has(String(t.id))).length, total = IMPORT_LISTS.reduce((n, k) => n + (Array.isArray(j[k]) ? j[k].length : 0), 0);
+  const ok = await ask(`Importar o arquivo "${f.name}"?\n\n${txs.length} lançamento(s): ${novos} novo(s) e ${txs.length - novos} que já existem (são atualizados pelo arquivo).\n${total} registro(s) no total, mais estabelecimentos e ajustes.\n\nNada do que já existe é apagado.`, {ok: 'Importar'});
+  if (!ok) return;
+  dispatch('import', {data: j});
+  if (isFire()) await fbWaitWrites(20000);
+  toast(`✓ ${total} registro(s) importado(s)`);
+}
 
 /* ================= formulários ================= */
 function openSheet(html){ $('#sheetBody').innerHTML = html; $('#sheet').classList.add('open'); }
@@ -2311,7 +2348,7 @@ function openReset(scope){
         <div id="r_rangeBox" style="display:none" class="grid2"><div><label>De</label><input id="r_from" type="date" onchange="resetPreview()"></div><div><label>Até</label><input id="r_to" type="date" value="${today()}" onchange="resetPreview()"></div></div>
         <div class="note" id="r_prev" style="margin-top:10px"></div>
         <div class="small mute" style="margin-top:6px">Usa a data de cada lançamento (para cartão, a data da compra). Continuam: pessoas, salários, cartões, despesas fixas, categorias, limites e estabelecimentos.</div>`}
-    <div class="note">Vale para os dois celulares. Antes, baixe um backup (Ajustes → Dados e conexão → Baixar backup) se quiser poder recuperar.</div>
+    <div class="note">Vale para os dois celulares. Antes, baixe um backup (Ajustes → Backup → Baixar backup) se quiser poder recuperar.</div>
     <label>Para confirmar, digite <b>APAGAR</b></label>
     <input id="r_word" autocomplete="off" autocapitalize="characters" placeholder="APAGAR" oninput="$('#r_go').disabled = this.value.trim() !== 'APAGAR'; $('#r_go').style.opacity = $('#r_go').disabled ? .4 : 1">
     <div class="actions"><button class="ghost" onclick="closeSheet()">Cancelar</button><button id="r_go" class="danger" style="background:var(--bad);color:#fff;opacity:.4" disabled onclick="doReset('${scope}')">${all ? 'Apagar tudo' : 'Apagar movimentações'}</button></div>`);
