@@ -281,7 +281,7 @@ let pending = JSON.parse(localStorage.getItem('pending') || '[]');   // operaç�
 let view = null;                                                     // base + pendentes (o que aparece na tela)
 const D = () => view;
 
-function recompute(){ let d = base || emptyData(); for (const op of pending) d = applyOp(d, op); view = withArchive(d); }
+function recompute(){ let d = base || emptyData(); for (const op of pending) d = applyOp(d, op); view = isFire() ? d : withArchive(d); }
 
 /* ================= arquivo por ano =================
    O arquivo principal (data.json) guarda configurações + ano atual + ano anterior.
@@ -327,7 +327,7 @@ async function loadArchives(){
   arch = next; saveArch();
 }
 async function archiveOld(force){
-  if (!cfg || cfg.demo || BG || pending.length || !base) return 0;
+  if (!cfg || cfg.demo || isFire() || BG || pending.length || !base) return 0;
   const todayKey = today();
   if (!force && localStorage.getItem('archTry') === todayKey) return 0;
   localStorage.setItem('archTry', todayKey);
@@ -357,7 +357,7 @@ async function deleteArchives(){
   arch = {}; saveArch(); recompute();
 }
 /* cópia de segurança no app Android (para o "Reparar app" não perder conexão, PIN, preferências e pendentes) */
-const BACKUP_KEYS = ['cfg', 'pending', 'lock', 'theme', 'defSplit', 'remind', 'autoLaunch', 'notifIgnored', 'notifRestored', 'autoLaunched', 'closingSeen', 'geminiKey', 'geminiModel', 'homeDetail', 'hideValues'];
+const BACKUP_KEYS = ['cfg', 'pending', 'lock', 'theme', 'defSplit', 'remind', 'autoLaunch', 'notifIgnored', 'notifRestored', 'autoLaunched', 'closingSeen', 'geminiKey', 'geminiModel', 'homeDetail', 'hideValues', 'fbReplay'];
 let _bkT = null;
 function nativeBackup(){
   if (!window.Android || typeof Android.backup !== 'function' || BG) return;
@@ -395,12 +395,14 @@ const CONFLICT_WAIT = [5, 15, 30, 60, 120];   // segundos
 async function sync(manual){
   if (!cfg) return;
   if (cfg.demo){ base = view; pending = []; persist(); setSync('modo demo'); return; }
+  if (isFire()) return fbSync(manual);
   if (syncing){ syncAgain = true; return; }
   syncing = true; setSync('⟳ sincronizando');
   let conflict = false;
   try{
     for (let tent = 0; tent < 4; tent++){
       const remote = await loadRemote();
+      if (remote.data?.settings?.movedTo === 'firebase' && !pending.some(op => op.t === 'settings' && op.p?.movedTo)){ base = remote.data; sha = remote.sha; movedAway = true; break; }   // o outro celular migrou: não grava mais no GitHub
       const batch = pending.slice();
       let d = remote.data || emptyData();
       for (const op of batch) d = applyOp(d, op);
@@ -439,7 +441,7 @@ async function sync(manual){
     syncing = false; if (syncAgain){ syncAgain = false; sync(); }
   }
 }
-function dispatch(t, p){ pending.push({t, p, at: Date.now()}); persist(); recompute(); render(); sync(); }
+function dispatch(t, p){ if (isFire()) return fbDispatch({t, p, at: Date.now()}); pending.push({t, p, at: Date.now()}); persist(); recompute(); render(); sync(); }
 
 /* ================= cálculos ================= */
 /* divisão padrão de um gasto novo: a da última compra no mesmo estabelecimento; senão a escolhida em Ajustes (padrão: só quem usa o celular) */
@@ -532,6 +534,9 @@ function monthNav(fixedView){
 function render(){
   if (BG) return;
   if (!cfg) return renderSetup();
+  if (isFire() && fbNeedLogin) return renderLogin();
+  if (isFire() && !view){ $('#nav').style.display = 'none'; $('#app').innerHTML = '<div class="empty">Carregando os dados…</div>'; return; }
+  if (movedToFire()) return renderMoved();
   if (tab === 'reservas'){ tab = 'planejar'; planMode = 'reserva'; }          // nomes antigos das abas
   if (tab === 'cartoes'){ tab = 'extrato'; extrMode = 'faturas'; }
   try{ pushReminders(); }catch(e){}
@@ -730,12 +735,12 @@ function vAjustes(){
   + grp('look', '🎨 Aparência e 🔒 segurança', `tema ${({dark: 'escuro', light: 'claro', auto: 'do celular'})[th]} · bloqueio ${lockCfg().mode === 'off' ? 'desligado' : 'ligado'}`, `<div class="grp"><h3 class="sub">Aparência</h3>
     <div class="seg">${[['dark','🌙 Escuro'],['light','☀️ Claro'],['auto','📱 Do celular']].map(([v, l]) => `<button class="chip ${th === v ? 'on' : ''}" onclick="setTheme('${v}')">${l}</button>`).join('')}</div></div>` + vSecurityCard().replace(/^<div class="card">/, '<div class="grp">'))
   + grp('dados', '💾 Dados e conexão', `versão ${APP_VERSION}`, `<div class="grp"><h3 class="sub">Conexão</h3>
-    ${cfg.demo ? '<div>Você está no <b>modo demonstração</b> (dados só neste aparelho).</div>' : `<div class="small">Repositório: <b>${esc(cfg.owner)}/${esc(cfg.repo)}</b> · arquivo <b>${esc(cfg.path)}</b></div>`}
+    ${cfg.demo ? '<div>Você está no <b>modo demonstração</b> (dados só neste aparelho).</div>' : isFire() ? vFirebaseCard() : `<div class="small">Repositório: <b>${esc(cfg.owner)}/${esc(cfg.repo)}</b> · arquivo <b>${esc(cfg.path)}</b></div>`}
     <div class="actions"><button class="ghost" onclick="sync(true)">Sincronizar agora</button><button class="ghost" onclick="exportJson()">Baixar backup</button></div>
-    ${cfg.demo ? '' : '<div class="actions"><button class="ghost" onclick="openToken()">Trocar token</button></div>'}
+    ${cfg.demo || isFire() ? '' : '<div class="actions"><button class="ghost" onclick="openToken()">Trocar token</button></div>'}
     <div class="actions"><button class="danger" onclick="disconnect()">Desconectar</button></div>
     <div class="small mute" style="margin-top:8px">Versão das telas: <b>${APP_VERSION}</b></div>
-    <div class="small mute" style="margin-top:8px">Dica: o token vence na data que você escolheu no GitHub. Quando vencer, gere outro e use "Trocar token". Nada se perde.</div></div><div class="grp"><h3 class="sub">Apagar dados</h3>
+    ${isFire() ? '' : '<div class="small mute" style="margin-top:8px">Dica: o token vence na data que você escolheu no GitHub. Quando vencer, gere outro e use "Trocar token". Nada se perde.</div>'}</div>${isFire() ? '' : vFirebaseCard()}<div class="grp"><h3 class="sub">Apagar dados</h3>
     <div class="small mute">Para limpar os testes ou começar do zero. Vale para os dois celulares.</div>
     <div class="actions"><button class="danger" onclick="openReset('mov')">Apagar movimentações</button></div>
     <div class="actions"><button class="danger" onclick="openReset('all')">Apagar tudo</button></div></div>`);
@@ -765,8 +770,8 @@ function startDemo(){
   cfg = {demo:true, me:'a'}; saveCfg(); base = demoData(); pending = []; persist(); recompute(); start(); setSync('modo demo');
 }
 function disconnect(){
-  const msg = pending.length ? `ATENÇÃO: ${pending.length} lançamento(s) ainda não foram salvos no GitHub e serão perdidos. Desconectar mesmo assim?` : 'Desconectar este aparelho? Os dados no GitHub continuam lá.';
-  ask(msg, {ok: 'Desconectar', danger: true}).then(ok => { if (ok){ localStorage.clear(); location.reload(); } });
+  const msg = isFire() ? 'Sair da conta Google neste aparelho? Os dados continuam no Firebase.' : pending.length ? `ATENÇÃO: ${pending.length} lançamento(s) ainda não foram salvos no GitHub e serão perdidos. Desconectar mesmo assim?` : 'Desconectar este aparelho? Os dados no GitHub continuam lá.';
+  ask(msg, {ok: 'Desconectar', danger: true}).then(async ok => { if (ok){ if (isFire()) await fbLogout(); localStorage.clear(); location.reload(); } });
 }
 function openToken(){
   openSheet(`<h3>Trocar token</h3><label>Novo token (fine-grained)</label><input id="t_token" type="password" placeholder="github_pat_..." autocapitalize="off">
@@ -1415,6 +1420,7 @@ function vAutoCard(){
     <div class="actions"><button class="ghost sm" onclick="seenAuto()">Ok, conferi</button></div></div>`;
 }
 async function waitSynced(){
+  if (isFire()) return fbWaitWrites(40000);
   for (let i = 0; i < 80; i++){ if (!syncing && !pending.length) return; if (!syncing) sync(); await new Promise(r => setTimeout(r, 500)); }
 }
 async function runBackground(){
@@ -2652,6 +2658,7 @@ function pickPrint(){ const key = localStorage.getItem('geminiKey'), i = documen
 /* Links vindos de atalhos/automação/compartilhar:  ?valor=45,90&desc=Padaria&cartao=1234  ou  ?texto=<notificação>  (&auto=1 salva direto) */
 async function handleIncoming(){
   const q = new URLSearchParams(location.search);
+  if (q.get('firebase') === '1'){ localStorage.setItem('fbBeta', '1'); q.delete('firebase'); if (![...q.keys()].length) history.replaceState(null, '', location.pathname); }   // libera o botão de migrar
   if (![...q.keys()].length) return;
   history.replaceState(null, '', location.pathname);
   if (!cfg) return toast('Conecte o app primeiro');
@@ -2896,6 +2903,236 @@ function demoData(){
   return d;
 }
 
+/* ================= Firebase (Firestore) =================
+   Igual ao app de ordens de serviço: login com Google e dados no Firestore, sincronizados em tempo real.
+   Cada item é um documento (tx/<id>, fixed/<id>, merchants/<chave>...) e o resto fica em config/main.
+   As telas continuam iguais: toda alteração passa por applyOp; aqui só se compara o antes e o depois
+   e grava os documentos que mudaram. Sem internet o próprio Firestore guarda e envia depois.
+   O GitHub continua sendo o padrão até a migração (cfg.backend = 'firebase'). */
+const FIREBASE_CONFIG = {
+  apiKey: 'AIzaSyCsb5nDGkS8r-FAwFUUd21R5pO2Yn5QEyI',
+  authDomain: 'financas-dados.firebaseapp.com',
+  projectId: 'financas-dados',
+  storageBucket: 'financas-dados.firebasestorage.app',
+  messagingSenderId: '610010224382',
+  appId: '1:610010224382:web:8ae08787554f79409f37af',
+};
+const GOOGLE_WEB_CLIENT_ID = '610010224382-u6eb0lhs8713bivv6j9gtl6t8lkk87gu.apps.googleusercontent.com';   // login nativo no app Android
+const FB_LISTS = ['incomes', 'categories', 'cards', 'fixed', 'tx', 'settlements', 'savings', 'extras', 'moves', 'voided'];
+const FB_COLS = [...FB_LISTS, 'merchants'];
+function isFire(){ return cfg?.backend === 'firebase'; }
+const fbBeta = () => new URLSearchParams(location.search).get('firebase') === '1' || localStorage.getItem('fbBeta') === '1';
+let fb = null, fbAuth = null, fbDb = null, fbUnsub = [], fbRaw = {}, fbOrd = {}, fbMetaS = {}, fbLoaded = false, fbNeedLogin = false, fbLoginMsg = '';
+let fbReadyRes; const fbReady = new Promise(r => fbReadyRes = r);
+
+async function fbInit(){
+  if (fb) return;
+  const m = await import('./vendor/firebase.js');
+  const app = m.initializeApp(FIREBASE_CONFIG);
+  fbAuth = m.getAuth(app);
+  fbDb = m.initializeFirestore(app, {localCache: m.persistentLocalCache({tabManager: m.persistentMultipleTabManager()})});
+  m.getRedirectResult(fbAuth).catch(e => console.error(e));
+  fb = m;
+}
+const fbCurrentUser = () => new Promise(res => { const off = fb.onAuthStateChanged(fbAuth, u => { off(); res(u); }); });
+/* No app Android o Google bloqueia o login dentro da tela do app: lá o login é pela janela nativa (Android.googleSignIn) */
+function androidGoogleToken(){
+  return new Promise((ok, fail) => {
+    window.onGoogleToken = (token, err) => { window.onGoogleToken = null; token ? ok(token) : fail(new Error(err || 'O Google não devolveu o login')); };
+    Android.googleSignIn(GOOGLE_WEB_CLIENT_ID);
+  });
+}
+const canGoogleLogin = () => !isAndroidApp || typeof Android.googleSignIn === 'function';
+async function fbSignIn(){
+  await fbInit();
+  if (isAndroidApp){
+    if (!canGoogleLogin()) throw new Error('Atualize o app Android para entrar com Google');
+    return fb.signInWithCredential(fbAuth, fb.GoogleAuthProvider.credential(await androidGoogleToken()));
+  }
+  const p = new fb.GoogleAuthProvider(); p.setCustomParameters({prompt: 'select_account'});
+  try{ await fb.signInWithPopup(fbAuth, p); }
+  catch(e){
+    if (['auth/popup-blocked', 'auth/operation-not-supported-in-this-environment', 'auth/cancelled-popup-request'].includes(e.code)) await fb.signInWithRedirect(fbAuth, p);
+    else if (e.code !== 'auth/popup-closed-by-user') throw e;
+  }
+}
+function fbErr(e){
+  console.error(e);
+  if (e?.code === 'permission-denied'){
+    fbStop(); fbNeedLogin = true; fbLoginMsg = `A conta ${fbAuth?.currentUser?.email || ''} não tem acesso a estes dados. Entre com a conta Google certa.`;
+    setSync('⚠ sem acesso'); render();
+  }
+}
+function fbStop(){ fbUnsub.forEach(f => f()); fbUnsub = []; fbMetaS = {}; }
+function fbListen(){
+  fbStop();
+  const meta = (k, md) => { fbMetaS[k] = {pending: md.hasPendingWrites, server: !md.fromCache}; fbStatus(); };
+  for (const col of FB_COLS) fbUnsub.push(fb.onSnapshot(fb.collection(fbDb, col), {includeMetadataChanges: true}, snap => {
+    const m = {}; snap.forEach(d => { m[d.id] = d.data(); }); fbRaw[col] = m; meta(col, snap.metadata); fbApply();
+  }, fbErr));
+  fbUnsub.push(fb.onSnapshot(fb.doc(fbDb, 'config', 'main'), {includeMetadataChanges: true}, snap => {
+    fbRaw.config = snap.exists() ? snap.data() : null; meta('config', snap.metadata); fbApply();
+  }, fbErr));
+}
+function fbStatus(){
+  const ms = Object.values(fbMetaS); if (ms.length < FB_COLS.length + 1) return;
+  const pend = ms.some(m => m.pending), online = ms.every(m => m.server);
+  setSync(pend ? (online ? '⟳ salvando' : '⚠ offline · salva quando voltar') : online ? '✓ salvo' : '⚠ offline');
+}
+/* junta os documentos de volta no formato que as telas usam */
+function fbAssemble(){
+  const c = fbRaw.config; if (!c) return null;
+  const d = {...emptyData(), ...c}; fbOrd = {};
+  for (const col of FB_LISTS){
+    const ord = fbOrd[col] = {};
+    d[col] = Object.entries(fbRaw[col] || {}).map(([id, x]) => ({...x, id: x.id ?? id}))
+      .sort((x, y) => (x._o ?? 0) - (y._o ?? 0) || String(x.id).localeCompare(String(y.id)))
+      .map(({_o, ...x}) => { ord[String(x.id)] = _o ?? 0; return x; });
+  }
+  d.merchants = {}; for (const [k, m] of Object.entries(fbRaw.merchants || {})) d.merchants[k] = m;
+  return d;
+}
+let fbApplyQ = false;
+function fbApply(){
+  if (!FB_COLS.every(c => fbRaw[c]) || !('config' in fbRaw) || fbApplyQ) return;
+  fbApplyQ = true;
+  queueMicrotask(() => {
+    fbApplyQ = false;
+    const first = !fbLoaded; fbLoaded = true; fbReadyRes();
+    const d = fbAssemble();
+    base = d || emptyData(); persist(); recompute();
+    if (first) fbReplay();
+    if (BG) return;
+    if (first && $('#nav').style.display === 'none') start(); else render();
+  });
+}
+const fbClean = x => JSON.parse(JSON.stringify(x));
+const fbConfigOf = d => Object.fromEntries(Object.entries(d || {}).filter(([k]) => !FB_COLS.includes(k)));
+/* grava no Firestore só o que mudou entre before e after (em lotes de até 450 documentos) */
+function fbWrite(before, after){
+  const ops = [], j = JSON.stringify;
+  if (j(fbConfigOf(before)) !== j(fbConfigOf(after))) ops.push([fb.doc(fbDb, 'config', 'main'), fbClean(fbConfigOf(after))]);
+  for (const col of FB_LISTS){
+    const ord = fbOrd[col] || (fbOrd[col] = {}), old = new Map((before?.[col] || []).map(x => [String(x.id), x]));
+    let next = Object.values(ord).reduce((a, b) => Math.max(a, b), 0) + 1;
+    const now = new Set();
+    (after[col] || []).forEach(x => {
+      if (x?.id == null) return; const id = String(x.id); now.add(id);
+      const o = old.get(id); if (o && j(o) === j(x)) return;
+      if (ord[id] == null) ord[id] = next++;
+      ops.push([fb.doc(fbDb, col, id), {...fbClean(x), _o: ord[id]}]);
+    });
+    for (const id of old.keys()) if (!now.has(id)){ ops.push([fb.doc(fbDb, col, id), null]); delete ord[id]; }
+  }
+  const om = before?.merchants || {}, nm = after.merchants || {};
+  for (const [k, m] of Object.entries(nm)) if (k && !k.includes('/') && j(om[k]) !== j(m)) ops.push([fb.doc(fbDb, 'merchants', k), fbClean(m)]);
+  for (const k of Object.keys(om)) if (!(k in nm) && k && !k.includes('/')) ops.push([fb.doc(fbDb, 'merchants', k), null]);
+  const commits = [];
+  for (let i = 0; i < ops.length; i += 450){
+    const b = fb.writeBatch(fbDb);
+    ops.slice(i, i + 450).forEach(([ref, v]) => v ? b.set(ref, v) : b.delete(ref));
+    commits.push(b.commit());
+  }
+  const all = Promise.all(commits); all.catch(fbErr);
+  return all;
+}
+function fbDispatch(op){
+  if (!fbLoaded){                                   // dados do Firebase ainda não chegaram: espera na fila para não gravar em cima de uma cópia velha
+    let q = []; try{ q = JSON.parse(localStorage.getItem('fbReplay') || '[]'); }catch(e){}
+    localStorage.setItem('fbReplay', JSON.stringify([...q, op]));
+    base = applyOp(base || emptyData(), op); recompute(); render(); return;
+  }
+  const before = base || emptyData(), after = applyOp(before, op);
+  base = after; persist(); recompute(); render();
+  fbWrite(before, after);
+}
+/* liga ao Firebase: entra (se já tiver login salvo) e começa a escutar */
+async function fbConnect(){
+  try{ await fbInit(); }catch(e){ console.error(e); setSync('⚠ offline'); return false; }
+  const u = await fbCurrentUser();
+  if (!u){ fbNeedLogin = true; render(); return false; }
+  fbNeedLogin = false; if (!fbUnsub.length) fbListen();
+  return true;
+}
+async function fbSync(manual){
+  if (!fbUnsub.length && !await fbConnect()) return;
+  await Promise.race([fbReady, new Promise(r => setTimeout(r, 15000))]);
+  if (manual){
+    const ok = await Promise.race([fb.waitForPendingWrites(fbDb).then(() => true), new Promise(r => setTimeout(() => r(false), 10000))]);
+    toast(ok ? 'Sincronizado' : 'Sem internet agora: o Firebase envia sozinho quando voltar');
+  }
+}
+async function fbWaitWrites(ms){ if (fb) await Promise.race([fb.waitForPendingWrites(fbDb), new Promise(r => setTimeout(r, ms))]); }
+async function fbLogin(){
+  const b = $('#fbLoginBtn'); if (b){ b.disabled = true; b.textContent = 'Entrando…'; }
+  try{ await fbSignIn(); fbLoginMsg = ''; if (await fbConnect() && !view) $('#app').innerHTML = '<div class="empty">Carregando os dados…</div>'; else render(); }
+  catch(e){ console.error(e); fbLoginMsg = 'Não foi possível entrar: ' + (e.code || e.message); render(); }
+}
+function renderLogin(){
+  $('#nav').style.display = 'none'; $('#fab').style.display = 'none';
+  $('#app').innerHTML = `<div class="card" style="text-align:center"><h2>Entrar</h2>
+    <p class="small mute">Os dados ficam no Firebase (Google). Entre com a conta Google que tem acesso.</p>
+    ${canGoogleLogin() ? `<div class="actions" style="justify-content:center"><button id="fbLoginBtn" onclick="fbLogin()">Entrar com Google</button></div>`
+      : '<div class="note">Esta versão do app Android ainda não faz login com Google. Atualize o app.</div>'}
+    ${fbLoginMsg ? `<div class="note" style="color:var(--bad);margin-top:10px">${esc(fbLoginMsg)}</div>` : ''}
+    <div class="actions" style="justify-content:center"><button class="ghost sm" onclick="disconnect()">Desconectar este aparelho</button></div></div>`;
+}
+async function fbLogout(){ try{ fbStop(); if (fb) await fb.signOut(fbAuth); }catch(e){} }
+
+/* ===== migração GitHub → Firebase (um aparelho faz; o outro é avisado e só entra) ===== */
+let movedAway = false;
+const movedToFire = () => !isFire() && cfg && !cfg.demo && (movedAway || D()?.settings?.movedTo === 'firebase');
+function fbReplay(){                       // lançamentos que ficaram na fila do GitHub quando os dados mudaram de lugar
+  let ops = []; try{ ops = JSON.parse(localStorage.getItem('fbReplay') || '[]'); }catch(e){}
+  if (!ops.length) return;
+  localStorage.removeItem('fbReplay');
+  for (const op of ops) if (op.t !== 'archived') fbDispatch(op);
+  toast(`${ops.length} alteração(ões) que estavam esperando foram salvas no Firebase`);
+}
+function switchToFire(){
+  if (pending.length) localStorage.setItem('fbReplay', JSON.stringify(pending.filter(op => !(op.t === 'settings' && op.p?.movedTo))));
+  cfg = {...cfg, backend: 'firebase'}; saveCfg();
+  arch = {}; saveArch(); pending = []; base = null; persist(); location.reload();
+}
+function renderMoved(){
+  $('#nav').style.display = 'none'; $('#fab').style.display = 'none';
+  $('#app').innerHTML = `<div class="card"><h2>☁️ Os dados mudaram de lugar</h2>
+    <p>O outro celular passou os dados para o <b>Firebase</b>. A partir de agora entre com a sua conta Google.</p>
+    ${pending.length ? `<div class="note">${pending.length} alteração(ões) deste celular ainda não foram salvas: vão junto para o Firebase.</div>` : ''}
+    ${canGoogleLogin() ? '<div class="actions"><button onclick="switchToFire()">Continuar</button></div>' : '<div class="note">Primeiro atualize o app Android (Ajustes → Atualizar), depois volte aqui.</div>'}</div>`;
+}
+function vFirebaseCard(){
+  if (isFire()) return `<div class="small">Dados no <b>Firebase</b> · conta <b>${esc(fbAuth?.currentUser?.email || '…')}</b></div>`;
+  if (cfg.demo || !fbBeta()) return '';
+  return `<div class="grp"><h3 class="sub">☁️ Firebase</h3>
+    <div class="small mute">Copia todos os dados (inclusive anos arquivados) para o Firebase e passa a usar ele. O GitHub fica guardado como cópia de segurança. O outro celular é avisado e só precisa entrar com Google.</div>
+    <div class="actions"><button onclick="migrateToFire()" ${canGoogleLogin() ? '' : 'disabled'}>Migrar para o Firebase</button></div></div>`;
+}
+async function migrateToFire(){
+  if (!cfg || cfg.demo || isFire()) return;
+  if (!canGoogleLogin()) return toast('Atualize o app Android antes');
+  await sync(); if (pending.length) return toast('Ainda há alterações não salvas no GitHub. Tente de novo com internet.');
+  if (!await ask('Copiar todos os dados para o Firebase e passar a usar ele? O GitHub fica guardado como cópia.', {ok: 'Migrar'})) return;
+  try{
+    setSync('⟳ migrando'); await fbSignIn(); if (!fbAuth.currentUser) return setSync('✓ salvo');
+    const has = !(await fb.getDocsFromServer(fb.collection(fbDb, 'tx'))).empty;
+    if (has){
+      if (!await ask('O Firebase já tem dados. Usar os dados que já estão lá (sem copiar de novo)?', {ok: 'Usar os de lá'})) return setSync('✓ salvo');
+    } else {
+      const all = structuredClone(D()); delete all.dropped; delete all.archYears;
+      all.settings = {...(all.settings || {}), migratedAt: today()};
+      fbOrd = {}; FB_LISTS.forEach(col => { fbOrd[col] = {}; (all[col] || []).forEach((x, i) => { fbOrd[col][String(x.id)] = i + 1; }); });
+      await fbWrite(null, all);
+      for (const col of FB_COLS){                      // confere se chegou tudo
+        const n = (await fb.getDocsFromServer(fb.collection(fbDb, col))).size, want = col === 'merchants' ? Object.keys(all.merchants || {}).length : (all[col] || []).filter(x => x?.id != null).length;
+        if (n !== want) throw new Error(`${col}: ${n} de ${want}`);
+      }
+    }
+    dispatch('settings', {movedTo: 'firebase', movedAt: today()}); await waitSynced();   // avisa o outro celular pelo GitHub
+    toast('✓ Dados copiados para o Firebase'); switchToFire();
+  }catch(e){ console.error(e); setSync('⚠ migração falhou'); toast('A migração falhou e nada mudou: ' + (e.code || e.message)); }
+}
+
 /* ================= início ================= */
 setTheme(localStorage.getItem('theme') || 'dark');
 document.querySelectorAll('nav button').forEach(b => b.onclick = () => { tab = b.dataset.v; render(); scrollTo(0, 0); });
@@ -2942,7 +3179,8 @@ function toggleHide(){ hideValues = !hideValues; localStorage.setItem('hideValue
 }
 applyHide();
 
-if (cfg){ start(); setTimeout(handleIncoming, 50); setTimeout(() => autoProcess(), 2500); cfg.demo ? setSync('modo demo') : (setSync(pending.length ? `⚠ ${pending.length} pendente(s)` : '…'), sync()); } else render();
+if (isFire()){ if (base){ recompute(); start(); } else render(); setSync('…'); fbConnect(); setTimeout(handleIncoming, 50); setTimeout(() => autoProcess(), 2500); }
+else if (cfg){ start(); setTimeout(handleIncoming, 50); setTimeout(() => autoProcess(), 2500); cfg.demo ? setSync('modo demo') : (setSync(pending.length ? `⚠ ${pending.length} pendente(s)` : '…'), sync()); } else render();
 document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && sync());
 addEventListener('online', () => sync());
 }
