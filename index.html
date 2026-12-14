@@ -138,7 +138,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.12-1';
+const APP_VERSION = '2026.12.14-1';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -199,8 +199,7 @@ function emptyData(){
           cards:[], fixed:[], tx:[], settlements:[], savings:[], budgets:{}, extras:[], settings:{}, funds:{}, moves:[]};
 }
 
-/* Toda alteração é uma "operação". Elas ficam numa fila (funciona offline)
-   e são reaplicadas sobre a versão mais recente do GitHub antes de salvar. */
+/* Toda alteração é uma "operação" (op). applyOp devolve os dados novos; o Firebase grava só os documentos que mudaram. */
 function applyOp(d, op){
   d = structuredClone(d); const p = op.p; d.budgets = d.budgets || {}; d.moves = d.moves || []; d.extras = d.extras || []; d.settings = d.settings || {};
   const up = (list, item) => { const i = d[list].findIndex(x => x.id === item.id); i >= 0 ? d[list][i] = item : d[list].push(item); };
@@ -214,12 +213,7 @@ function applyOp(d, op){
     // desconsiderar: o lançamento sai das contas e vai para d.voided (dá para voltar)
     case 'voidTx': { const t = d.tx.find(x => x.id === p.id) || p.snap; if (t){ del('tx', p.id); d.voided = [...(d.voided || []).filter(x => x.id !== p.id), {...t, voidAt: p.at, voidBy: p.by}]; } break; }
     case 'unvoidTx': { const t = (d.voided || []).find(x => x.id === p.id); if (t){ d.voided = d.voided.filter(x => x.id !== p.id); const {voidAt, voidBy, ...rest} = t; up('tx', rest); } break; }
-    case 'delVoided': d.voided = (d.voided || []).filter(x => x.id !== p.id); d.dropped = [...new Set([...(d.dropped || []), p.id])]; break;
-    // anos antigos foram para arquivo/AAAA.json: tira os itens do arquivo principal
-    case 'archived':
-      for (const k of YEAR_KEYS) if (p.ids?.[k]?.length){ const ids = new Set(p.ids[k]); d[k] = (d[k] || []).filter(x => !ids.has(x.id)); }
-      d.archYears = [...new Set([...(d.archYears || []), ...(p.years || [])])].sort();
-      break;
+    case 'delVoided': d.voided = (d.voided || []).filter(x => x.id !== p.id); break;
     case 'settle': up('settlements', p); break;  case 'delSettle': del('settlements', p.id); break;
     case 'saving': up('savings', p); break;      case 'delSaving': del('savings', p.id); break;
     case 'cat': up('categories', p); break;
@@ -243,8 +237,7 @@ function applyOp(d, op){
       if (p.applyAll) d.tx = d.tx.map(t => !t.fixedId && merchantKey(t.desc) === p.key ? {...t, category: p.category} : t);
       break;
     case 'reset':
-      if (p.scope === 'all') return {...emptyData(), ...(p.dropIds?.length ? {dropped: p.dropIds} : {})};
-      if (p.dropIds?.length) d.dropped = [...new Set([...(d.dropped || []), ...p.dropIds])];   // itens dos anos arquivados que também saem
+      if (p.scope === 'all') return emptyData();
       if (p.from || p.to || p.person){                       // só um período e/ou só de uma pessoa
         const inP = x => { const dt = x.date || ''; return dt >= (p.from || '0000') && dt <= (p.to || '9999'); };
         const who = p.person;
@@ -266,98 +259,19 @@ function applyOp(d, op){
   }
   return d;
 }
-function opLabel(op){
-  const p = op.p, n = k => D().people[k]?.name || k;
-  return ({tx:`Lançamento: ${p.desc || ''} ${brl(p.amount)}`, delTx:'Remove lançamento', voidTx:'Desconsidera lançamento', merchantsAuto:`${(p.items || []).length} estabelecimento(s) ${p.auto ? 'automáticos' : 'manuais'}`, archived:`Move ${(p.years || []).join(', ')} para o arquivo por ano`, unvoidTx:'Volta a considerar lançamento', delVoided:'Apaga desconsiderado de vez', income:`Renda de ${n(p.person)}`,
-    fixed:`Despesa fixa: ${p.desc || ''}`, card:`Cartão: ${p.name || ''}`, settle:`Acerto ${brl(p.amount)}`,
-    saving:`Reserva ${brl(p.amount)}`, people:'Nomes', reset: p.scope === 'all' ? 'RESET: apagou todos os dados' : p.from || p.to || p.person ? `RESET: apagou movimentações${p.person ? ' de ' + n(p.person) : ''}${p.from ? ` de ${p.from} a ${p.to}` : ''}` : 'RESET: apagou lançamentos, acertos e reservas'})[op.t] || op.t;
-}
-
-/* ================= estado + sincronização com GitHub ================= */
+/* ================= estado ================= */
 let cfg = JSON.parse(localStorage.getItem('cfg') || 'null');
-let base = JSON.parse(localStorage.getItem('base') || 'null');      // última versão confirmada no GitHub
-let sha = localStorage.getItem('sha') || null;
-let pending = JSON.parse(localStorage.getItem('pending') || '[]');   // operações ainda não salvas
-let view = null;                                                     // base + pendentes (o que aparece na tela)
+if (cfg && !cfg.demo && (cfg.backend !== 'firebase' || cfg.token)){        // configuração antiga (GitHub): fica só o Firebase
+  cfg = {backend: 'firebase', ...(cfg.me ? {me: cfg.me} : {})}; localStorage.setItem('cfg', JSON.stringify(cfg));
+  ['pending', 'sha', 'arch', 'archTry', 'fbBeta'].forEach(k => localStorage.removeItem(k));
+}
+let base = JSON.parse(localStorage.getItem('base') || 'null');      // última cópia conhecida (abre na hora, antes do Firebase responder)
+let view = null;                                                     // o que aparece na tela
 const D = () => view;
+function recompute(){ view = base || emptyData(); }
 
-function recompute(){ let d = base || emptyData(); for (const op of pending) d = applyOp(d, op); view = isFire() ? d : withArchive(d); }
-
-/* ================= arquivo por ano =================
-   O arquivo principal (data.json) guarda configurações + ano atual + ano anterior.
-   Anos mais antigos vão sozinhos para arquivo/AAAA.json (uma vez por dia o app confere).
-   Na tela tudo aparece junto; alterar algo antigo grava a nova versão no principal, que vale mais que a do arquivo. */
-const YEAR_KEYS = ['tx', 'settlements', 'savings', 'extras', 'moves', 'voided'];
-const itemYear = x => String(x.date || x.ym || '').slice(0, 4);
-let arch = (() => { try{ return JSON.parse(localStorage.getItem('arch') || '{}'); }catch(e){ return {}; } })();   // {"2026": {sha, data}}
-let archChecked = 0;
-const saveArch = () => { try{ localStorage.setItem('arch', JSON.stringify(arch)); }catch(e){} };
-const archDir = () => { const p = cfg.path || 'data.json', i = p.lastIndexOf('/'); return (i >= 0 ? p.slice(0, i + 1) : '') + 'arquivo'; };
-const archivedItems = k => Object.values(arch).flatMap(a => a.data?.[k] || []);
-function withArchive(d){
-  const ys = Object.keys(arch), dropped = new Set(d.dropped || []);
-  if (!ys.length && !dropped.size) return d;
-  const out = {...d};
-  for (const k of YEAR_KEYS){
-    const mine = new Set((d[k] || []).map(x => x.id));
-    const old = archivedItems(k).filter(x => !mine.has(x.id));
-    out[k] = [...old, ...(d[k] || [])].filter(x => !dropped.has(x.id));
-  }
-  const vids = new Set((out.voided || []).map(x => x.id));
-  if (vids.size) out.tx = out.tx.filter(t => !vids.has(t.id));          // desconsiderado vale mais que a cópia do arquivo
-  return out;
-}
-async function ghText(r, path){
-  const j = await r.json(); let text = j.content ? b64decode(j.content) : '';
-  if (!text && j.size > 0){ const raw = await ghAt(path, 'GET', null, 'application/vnd.github.raw+json'); text = await raw.text(); }
-  return {sha: j.sha, data: text ? JSON.parse(text) : null};
-}
-async function loadArchives(){
-  archChecked = Date.now();
-  const r = await ghAt(archDir(), 'GET');
-  if (r.status === 404){ if (Object.keys(arch).length){ arch = {}; saveArch(); } return; }
-  if (!r.ok) return;
-  const list = (await r.json()).filter(f => f.type === 'file' && /^\d{4}\.json$/.test(f.name)), next = {};
-  for (const f of list){
-    const y = f.name.slice(0, 4);
-    if (arch[y]?.sha === f.sha){ next[y] = arch[y]; continue; }
-    const g = await ghAt(f.path, 'GET');
-    if (g.ok) next[y] = await ghText(g, f.path); else if (arch[y]) next[y] = arch[y];
-  }
-  arch = next; saveArch();
-}
-async function archiveOld(force){
-  if (!cfg || cfg.demo || isFire() || BG || pending.length || !base) return 0;
-  const todayKey = today();
-  if (!force && localStorage.getItem('archTry') === todayKey) return 0;
-  localStorage.setItem('archTry', todayKey);
-  const cutoff = String(Number(today().slice(0, 4)) - 1), byYear = {};
-  for (const k of YEAR_KEYS) for (const x of base[k] || []){ const y = itemYear(x); if (/^\d{4}$/.test(y) && y < cutoff) ((byYear[y] = byYear[y] || {})[k] = byYear[y][k] || []).push(x); }
-  const done = [];
-  for (const y of Object.keys(byYear).sort()){
-    const path = `${archDir()}/${y}.json`, add = byYear[y], n = YEAR_KEYS.reduce((a, k) => a + (add[k] || []).length, 0);
-    for (let tent = 0; tent < 3; tent++){
-      const r0 = await ghAt(path, 'GET');
-      if (!r0.ok && r0.status !== 404) break;
-      const cur = r0.ok ? await ghText(r0, path) : {sha: null, data: null}, data = cur.data || {year: Number(y)};
-      for (const k of YEAR_KEYS){ const a = add[k] || []; if (!a.length) continue; const ids = new Set(a.map(x => x.id)); data[k] = [...(data[k] || []).filter(x => !ids.has(x.id)), ...a]; }
-      const r = await ghAt(path, 'PUT', {message: `Arquivo de ${y}: ${n} itens saem do arquivo principal`, content: b64encode(JSON.stringify(data, null, 1)), ...(cur.sha ? {sha: cur.sha} : {})});
-      if (r.status === 409 || r.status === 422){ await new Promise(ok => setTimeout(ok, 600)); continue; }
-      if (!r.ok) break;
-      arch[y] = {sha: (await r.json()).content.sha, data}; done.push(y); break;
-    }
-  }
-  if (!done.length) return 0;
-  saveArch();
-  dispatch('archived', {years: done, ids: Object.fromEntries(YEAR_KEYS.map(k => [k, done.flatMap(y => (byYear[y][k] || []).map(x => x.id))]))});   // só sai do principal o que já está salvo no arquivo
-  return done.length;
-}
-async function deleteArchives(){
-  for (const [y, a] of Object.entries(arch)){ try{ await ghAt(`${archDir()}/${y}.json`, 'DELETE', {message: `Apaga arquivo de ${y}`, sha: a.sha}); }catch(e){} }
-  arch = {}; saveArch(); recompute();
-}
-/* cópia de segurança no app Android (para o "Reparar app" não perder conexão, PIN, preferências e pendentes) */
-const BACKUP_KEYS = ['cfg', 'pending', 'lock', 'theme', 'defSplit', 'remind', 'autoLaunch', 'notifIgnored', 'notifRestored', 'autoLaunched', 'closingSeen', 'geminiKey', 'geminiModel', 'homeDetail', 'hideValues', 'fbReplay'];
+/* cópia de segurança no app Android (para o "Reparar app" não perder conexão, PIN, preferências e alterações na fila) */
+const BACKUP_KEYS = ['cfg', 'lock', 'theme', 'defSplit', 'remind', 'autoLaunch', 'notifIgnored', 'notifRestored', 'autoLaunched', 'closingSeen', 'geminiKey', 'geminiModel', 'homeDetail', 'hideValues', 'fbReplay'];
 let _bkT = null;
 function nativeBackup(){
   if (!window.Android || typeof Android.backup !== 'function' || BG) return;
@@ -366,82 +280,14 @@ function nativeBackup(){
     Android.backup(JSON.stringify(o));
   }catch(e){} }, 400);
 }
-function persist(){ nativeBackup(); localStorage.setItem('base', JSON.stringify(base)); localStorage.setItem('pending', JSON.stringify(pending)); sha ? localStorage.setItem('sha', sha) : localStorage.removeItem('sha'); }
+function persist(){ nativeBackup(); try{ localStorage.setItem('base', JSON.stringify(base)); }catch(e){} }
 function setSync(s){ $('#sync').textContent = s; }
-
-function b64encode(str){ const bytes = new TextEncoder().encode(str); let bin = ''; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(bin); }
-function b64decode(b64){ const bin = atob(b64.replace(/\n/g, '')); return new TextDecoder().decode(Uint8Array.from(bin, c => c.charCodeAt(0))); }
-
-const gh = (method, body, accept) => ghAt(cfg.path, method, body, accept);
-async function ghAt(path, method, body, accept){
-  const url = `https://api.github.com/repos/${cfg.owner}/${cfg.repo}/contents/${path}`;
-  return fetch(url, {method, cache:'no-store', body: body && JSON.stringify(body),
-    headers:{Authorization:`Bearer ${cfg.token}`, Accept: accept || 'application/vnd.github+json', 'X-GitHub-Api-Version':'2022-11-28'}});
+async function sync(manual){ if (!cfg) return; if (cfg.demo){ setSync('modo demo'); return; } return fbSync(manual); }
+function dispatch(t, p){
+  const op = {t, p, at: Date.now()};
+  if (cfg?.demo){ base = applyOp(base || emptyData(), op); persist(); recompute(); render(); return; }   // demonstração: só neste aparelho
+  fbDispatch(op);
 }
-async function loadRemote(){
-  const r = await gh('GET');
-  if (r.status === 404) return {data:null, sha:null};
-  if (!r.ok) throw Object.assign(new Error('GitHub respondeu ' + r.status), {status: r.status});
-  const j = await r.json();
-  let text = j.content ? b64decode(j.content) : '';
-  if (!text && j.size > 0){ const raw = await gh('GET', null, 'application/vnd.github.raw+json'); text = await raw.text(); }
-  return {data: text ? JSON.parse(text) : null, sha: j.sha};
-}
-
-let syncing = false, syncAgain = false, authError = false;
-/* conflito: o outro celular salvou junto 4 vezes seguidas. Nada se perde (fica na fila); tenta de novo sozinho, cada vez esperando mais */
-let conflicts = 0, conflictT = null;
-const CONFLICT_WAIT = [5, 15, 30, 60, 120];   // segundos
-async function sync(manual){
-  if (!cfg) return;
-  if (cfg.demo){ base = view; pending = []; persist(); setSync('modo demo'); return; }
-  if (isFire()) return fbSync(manual);
-  if (syncing){ syncAgain = true; return; }
-  syncing = true; setSync('⟳ sincronizando');
-  let conflict = false;
-  try{
-    for (let tent = 0; tent < 4; tent++){
-      const remote = await loadRemote();
-      if (remote.data?.settings?.movedTo === 'firebase' && !pending.some(op => op.t === 'settings' && op.p?.movedTo)){ base = remote.data; sha = remote.sha; movedAway = true; break; }   // o outro celular migrou: não grava mais no GitHub
-      const batch = pending.slice();
-      let d = remote.data || emptyData();
-      for (const op of batch) d = applyOp(d, op);
-      if (!batch.length && remote.data){ base = remote.data; sha = remote.sha; break; }
-      const msg = batch.length ? batch.map(opLabel).slice(0, 5).join(' | ') + ` [${cfg.me ? D().people[cfg.me].name : 'app'}]` : 'Cria arquivo de dados';
-      const r = await gh('PUT', {message: msg, content: b64encode(JSON.stringify(d, null, 1)), ...(remote.sha ? {sha: remote.sha} : {})});
-      if (r.status === 409 || r.status === 422){ conflict = tent === 3; if (!conflict) await new Promise(ok => setTimeout(ok, 500 * (tent + 1))); continue; } // alguém salvou junto: busca de novo e reaplica
-      if (!r.ok) throw Object.assign(new Error('GitHub respondeu ' + r.status), {status: r.status});
-      const j = await r.json(); base = d; sha = j.content.sha;
-      pending = pending.slice(batch.length); break;
-    }
-    try{ if (Date.now() - archChecked > 6 * 3600e3 || (base?.archYears || []).some(y => !arch[y])) await loadArchives(); }catch(e){}
-    authError = false; persist(); recompute(); render();
-    clearTimeout(conflictT); conflictT = null;
-    if (conflict && pending.length){
-      const wait = CONFLICT_WAIT[Math.min(conflicts, CONFLICT_WAIT.length - 1)]; conflicts++;
-      setSync(`⚠ conflito · ${pending.length} pendente(s)`);
-      if (!BG){
-        conflictT = setTimeout(() => { conflictT = null; sync(); }, wait * 1000);
-        if (manual || conflicts === 1) toast(`O outro celular está salvando ao mesmo tempo. Nada foi perdido: tento de novo em ${wait}s`, {label: 'Tentar agora', fn: () => sync(true)});
-      }
-    } else {
-      if (conflicts && !pending.length && !manual) toast('✓ Salvo depois do conflito');
-      conflicts = 0;
-      setSync(pending.length ? `⚠ ${pending.length} pendente(s)` : '✓ salvo');
-      if (!pending.length && !BG) setTimeout(() => archiveOld().catch(() => {}), 1500);
-      if (manual) toast('Sincronizado');
-    }
-  }catch(e){
-    console.error(e);
-    const wasAuth = authError; authError = e.status === 401 || e.status === 403 || e.status === 404;
-    setSync(authError ? '⚠ token' : pending.length ? `⚠ offline · ${pending.length} pendente(s)` : '⚠ offline');
-    if (authError !== wasAuth) render();
-    if (manual) toast(authError ? 'Token inválido, expirado ou sem acesso ao repositório' : 'Sem conexão com o GitHub');
-  }finally{
-    syncing = false; if (syncAgain){ syncAgain = false; sync(); }
-  }
-}
-function dispatch(t, p){ if (isFire()) return fbDispatch({t, p, at: Date.now()}); pending.push({t, p, at: Date.now()}); persist(); recompute(); render(); sync(); }
 
 /* ================= cálculos ================= */
 /* divisão padrão de um gasto novo: a da última compra no mesmo estabelecimento; senão a escolhida em Ajustes (padrão: só quem usa o celular) */
@@ -537,7 +383,6 @@ function render(){
   if (isFire() && (fbNeedLogin || (fbAuthKnown && !fbAuth.currentUser))) return renderLogin();
   if (isFire() && !view){ $('#nav').style.display = 'none'; $('#app').innerHTML = '<div class="empty">Carregando os dados…</div>'; return; }
   if (isFire() && !cfg.me) return renderWho();
-  if (!isFire() && !cfg.demo) return renderMoved();          // ainda no GitHub: precisa passar para o Firebase
   if (tab === 'reservas'){ tab = 'planejar'; planMode = 'reserva'; }          // nomes antigos das abas
   if (tab === 'cartoes'){ tab = 'extrato'; extrMode = 'faturas'; }
   try{ pushReminders(); }catch(e){}
@@ -558,7 +403,7 @@ function vHome(){
   // no mês atual mostra só o que vence nos próximos 7 dias (ou já venceu); o resto fica recolhido
   const soon = isNow && !fixAll ? pend.filter(f => f.dueDay <= day + 7) : pend, later = pend.length - soon.length;
   const noIncome = !d.incomes.length;
-  return (isAndroidApp ? vUpdateCard() : '') + vAutoCard() + vNotifCard() + (authError ? `<div class="card" style="border-color:var(--bad)"><b class="bad">Não consegui salvar no GitHub</b><div class="small mute">O token pode ter vencido ou sido apagado. Seus lançamentos estão guardados neste aparelho.</div><div class="actions"><button onclick="openToken()">Atualizar token</button></div></div>` : '') + monthNav() + `
+  return (isAndroidApp ? vUpdateCard() : '') + vAutoCard() + vNotifCard() + monthNav() + `
   ${noIncome ? `<div class="card"><h2>Comece aqui</h2>Cadastre o salário de vocês em <b>Ajustes → Pessoas e renda</b> para a divisão proporcional funcionar.<div class="actions"><button onclick="goAjustes('pessoas')">Ir para Ajustes</button></div></div>` : ''}
   ${vClosingCard()}
   ${vSimple(curYm)}
@@ -736,12 +581,11 @@ function vAjustes(){
   + grp('look', '🎨 Aparência e 🔒 segurança', `tema ${({dark: 'escuro', light: 'claro', auto: 'do celular'})[th]} · bloqueio ${lockCfg().mode === 'off' ? 'desligado' : 'ligado'}`, `<div class="grp"><h3 class="sub">Aparência</h3>
     <div class="seg">${[['dark','🌙 Escuro'],['light','☀️ Claro'],['auto','📱 Do celular']].map(([v, l]) => `<button class="chip ${th === v ? 'on' : ''}" onclick="setTheme('${v}')">${l}</button>`).join('')}</div></div>` + vSecurityCard().replace(/^<div class="card">/, '<div class="grp">'))
   + grp('dados', '💾 Dados e conexão', `versão ${APP_VERSION}`, `<div class="grp"><h3 class="sub">Conexão</h3>
-    ${cfg.demo ? '<div>Você está no <b>modo demonstração</b> (dados só neste aparelho).</div>' : isFire() ? vFirebaseCard() : `<div class="small">Repositório: <b>${esc(cfg.owner)}/${esc(cfg.repo)}</b> · arquivo <b>${esc(cfg.path)}</b></div>`}
+    ${cfg.demo ? '<div>Você está no <b>modo demonstração</b> (dados só neste aparelho).</div>' : vFirebaseCard()}
     <div class="actions"><button class="ghost" onclick="sync(true)">Sincronizar agora</button><button class="ghost" onclick="exportJson()">Baixar backup</button></div>
-    ${cfg.demo || isFire() ? '' : '<div class="actions"><button class="ghost" onclick="openToken()">Trocar token</button></div>'}
     <div class="actions"><button class="danger" onclick="disconnect()">Desconectar</button></div>
     <div class="small mute" style="margin-top:8px">Versão das telas: <b>${APP_VERSION}</b></div>
-    ${isFire() ? '' : '<div class="small mute" style="margin-top:8px">Dica: o token vence na data que você escolheu no GitHub. Quando vencer, gere outro e use "Trocar token". Nada se perde.</div>'}</div><div class="grp"><h3 class="sub">Apagar dados</h3>
+</div><div class="grp"><h3 class="sub">Apagar dados</h3>
     <div class="small mute">Para limpar os testes ou começar do zero. Vale para os dois celulares.</div>
     <div class="actions"><button class="danger" onclick="openReset('mov')">Apagar movimentações</button></div>
     <div class="actions"><button class="danger" onclick="openReset('all')">Apagar tudo</button></div></div>`);
@@ -754,28 +598,13 @@ function renderSetup(){
     <div class="actions"><button onclick="setupFire()">Entrar com Google</button></div>
     <div class="actions"><button class="ghost" onclick="startDemo()">Só testar (modo demonstração)</button></div></div>`;
 }
-async function connect(){
-  const c = {owner:$('#s_owner').value.trim(), repo:$('#s_repo').value.trim(), token:$('#s_token').value.trim(), path:'data.json'};
-  if (!c.owner || !c.repo || !c.token) return toast('Preencha os três campos');
-  cfg = c;
-  try{ const r = await loadRemote(); base = r.data; sha = r.sha; }
-  catch(e){ cfg = null; return toast('Não consegui acessar: confira usuário, repositório e token'); }
-  saveCfg(); persist(); recompute(); start(); sync();
-  if (!base) toast('Repositório conectado. Criando o arquivo de dados…');
-}
 function startDemo(){
-  cfg = {demo:true, me:'a'}; saveCfg(); base = demoData(); pending = []; persist(); recompute(); start(); setSync('modo demo');
+  cfg = {demo:true, me:'a'}; saveCfg(); base = demoData(); persist(); recompute(); start(); setSync('modo demo');
 }
 function disconnect(){
-  const msg = isFire() ? 'Sair da conta Google neste aparelho? Os dados continuam no Firebase.' : pending.length ? `ATENÇÃO: ${pending.length} lançamento(s) ainda não foram salvos no GitHub e serão perdidos. Desconectar mesmo assim?` : 'Desconectar este aparelho? Os dados no GitHub continuam lá.';
+  const msg = isFire() ? 'Sair da conta Google neste aparelho? Os dados continuam no Firebase.' : 'Sair do modo demonstração? Os dados de teste são apagados.';
   ask(msg, {ok: 'Desconectar', danger: true}).then(async ok => { if (ok){ if (isFire()) await fbLogout(); localStorage.clear(); location.reload(); } });
 }
-function openToken(){
-  openSheet(`<h3>Trocar token</h3><label>Novo token (fine-grained)</label><input id="t_token" type="password" placeholder="github_pat_..." autocapitalize="off">
-    <div class="note">Os lançamentos pendentes neste aparelho são mantidos e enviados com o novo token.</div>
-    <div class="actions"><button onclick="saveToken()">Salvar</button></div>`);
-}
-function saveToken(){ const t = $('#t_token').value.trim(); if (!t) return toast('Cole o token'); cfg.token = t; saveCfg(); closeSheet(); sync(true); }
 function setTheme(t){
   localStorage.setItem('theme', t); document.documentElement.dataset.theme = t;
   const dark = t === 'dark' || (t === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
@@ -1241,7 +1070,7 @@ async function pinKey(k){
   }
 }
 function forgotPin(){
-  ask('Esqueceu o PIN? Para entrar de novo será preciso desconectar este aparelho e conectar com o token do GitHub. Os dados no GitHub continuam lá.' + (pending.length ? `\n\nATENÇÃO: ${pending.length} lançamento(s) ainda não enviados serão perdidos.` : ''), {ok: 'Desconectar', danger: true}).then(ok => { if (ok){ localStorage.clear(); location.reload(); } });
+  ask('Esqueceu o PIN? Para entrar de novo será preciso sair e entrar de novo com a conta Google. Os dados continuam no Firebase.', {ok: 'Sair', danger: true}).then(ok => { if (ok){ localStorage.clear(); location.reload(); } });
 }
 // bloqueia de novo depois de um tempo fora do app
 function onLeave(){ if (!locked && !authBusy) hiddenAt = Date.now(); }
@@ -1262,7 +1091,7 @@ function openPinSetup(){
   openSheet(`<h3>Criar PIN do app</h3>
     <label>Novo PIN (4 a 6 números)</label><input id="p1" type="password" inputmode="numeric" maxlength="6" autocomplete="off">
     <label>Repita o PIN</label><input id="p2" type="password" inputmode="numeric" maxlength="6" autocomplete="off">
-    <div class="note">O PIN vale só neste aparelho. Se esquecer, dá para desconectar e entrar de novo com o token.</div>
+    <div class="note">O PIN vale só neste aparelho. Se esquecer, dá para sair e entrar de novo com a conta Google.</div>
     <div class="actions"><button onclick="savePin()">Salvar PIN</button></div>`);
   setTimeout(() => $('#p1')?.focus(), 100);
 }
@@ -1418,7 +1247,6 @@ function vAutoCard(){
 }
 async function waitSynced(){
   if (isFire()) return fbWaitWrites(40000);
-  for (let i = 0; i < 80; i++){ if (!syncing && !pending.length) return; if (!syncing) sync(); await new Promise(r => setTimeout(r, 500)); }
 }
 async function runBackground(){
   let ended = false; const done = () => { if (ended) return; ended = true; try{ Android.bgDone(); }catch(e){} };
@@ -2481,7 +2309,7 @@ function openReset(scope){
         <div id="r_rangeBox" style="display:none" class="grid2"><div><label>De</label><input id="r_from" type="date" onchange="resetPreview()"></div><div><label>Até</label><input id="r_to" type="date" value="${today()}" onchange="resetPreview()"></div></div>
         <div class="note" id="r_prev" style="margin-top:10px"></div>
         <div class="small mute" style="margin-top:6px">Usa a data de cada lançamento (para cartão, a data da compra). Continuam: pessoas, salários, cartões, despesas fixas, categorias, limites e estabelecimentos.</div>`}
-    <div class="note">Vale para os dois celulares. O histórico do GitHub guarda a versão anterior, então dá para recuperar se precisar.</div>
+    <div class="note">Vale para os dois celulares. Antes, baixe um backup (Ajustes → Dados e conexão → Baixar backup) se quiser poder recuperar.</div>
     <label>Para confirmar, digite <b>APAGAR</b></label>
     <input id="r_word" autocomplete="off" autocapitalize="characters" placeholder="APAGAR" oninput="$('#r_go').disabled = this.value.trim() !== 'APAGAR'; $('#r_go').style.opacity = $('#r_go').disabled ? .4 : 1">
     <div class="actions"><button class="ghost" onclick="closeSheet()">Cancelar</button><button id="r_go" class="danger" style="background:var(--bad);color:#fff;opacity:.4" disabled onclick="doReset('${scope}')">${all ? 'Apagar tudo' : 'Apagar movimentações'}</button></div>`);
@@ -2497,9 +2325,7 @@ async function doReset(scope){
   const full = scope === 'all' || (!r.from && !r.to && !who);
   const inP = x => { const dt = x.date || ''; return dt >= (r.from || '0000') && dt <= (r.to || '9999'); };
   const whoOf = {tx: x => x.payer, extras: x => x.person, savings: x => !x.fund && x.owner};
-  const dropIds = YEAR_KEYS.flatMap(k => archivedItems(k).filter(x => full || (inP(x) && (!who || (whoOf[k] && whoOf[k](x) === who)))).map(x => x.id));
-  dispatch('reset', {scope, ...r, ...(who ? {person: who} : {}), ...(dropIds.length ? {dropIds} : {})});
-  if (full && Object.keys(arch).length) deleteArchives();
+  dispatch('reset', {scope, ...r, ...(who ? {person: who} : {})});
   if (scope === 'all' && isAndroidApp) Android.clearPending();
   fC = ''; fQ = ''; fP = ''; closeSheet(); tab = 'home'; render(); toast(scope === 'all' ? 'Tudo apagado' : 'Movimentações apagadas');
 }
@@ -2856,7 +2682,7 @@ function vUpdateCard(){
   return `<div class="card" style="border-color:var(--pri)"><h2>⬆️ Nova versão do app (${esc(updInfo.ver)})</h2>
     ${auto ? `<div id="updMsg" class="small mute">${esc(updMsg || 'O app baixa a atualização e o Android pede para você confirmar.')}</div>
       <div class="actions"><button onclick="doAppUpdate()">Atualizar agora</button></div>`
-    : `<div class="small mute">Esta versão não consegue se atualizar sozinha. Baixe a nova uma vez pelo GitHub e instale por cima (as próximas serão pelo botão).</div>
+    : `<div class="small mute">Esta versão não consegue se atualizar sozinha. Baixe a nova uma vez pela página de download e instale por cima (as próximas serão pelo botão).</div>
       <div class="actions"><button onclick="location.href='${esc(updInfo.page)}'">Abrir página de download</button></div>`}</div>`;
 }
 function setUpdMsg(t){ updMsg = t; const el = $('#updMsg'); if (el) el.textContent = t; }
@@ -2865,7 +2691,7 @@ function doAppUpdate(){
     setUpdMsg('Primeiro ative "Permitir desta fonte" para o Finanças na tela que vai abrir. Depois volte e toque em Atualizar de novo.');
     return Android.openInstallPermission();
   }
-  setUpdMsg('Baixando… 0%'); Android.installUpdate(updInfo.url, cfg.token || '');
+  setUpdMsg('Baixando… 0%'); Android.installUpdate(updInfo.url, '');
 }
 window.onUpdateProgress = p => setUpdMsg(p < 100 ? `Baixando… ${p}%` : 'Baixado! Na tela do Android, toque em "Atualizar" (ou "Instalar").');
 window.onUpdateError = m => { setUpdMsg('Não consegui baixar (' + m + '). Tente de novo com internet.'); };
@@ -2904,7 +2730,7 @@ function demoData(){
    Cada item é um documento (tx/<id>, fixed/<id>, merchants/<chave>...) e o resto fica em config/main.
    As telas continuam iguais: toda alteração passa por applyOp; aqui só se compara o antes e o depois
    e grava os documentos que mudaram. Sem internet o próprio Firestore guarda e envia depois.
-   O GitHub continua sendo o padrão até a migração (cfg.backend = 'firebase'). */
+   O modo demonstração (cfg.demo) não usa o Firebase: os dados ficam só no aparelho. */
 const FIREBASE_CONFIG = {
   apiKey: 'AIzaSyCsb5nDGkS8r-FAwFUUd21R5pO2Yn5QEyI',
   authDomain: 'financas-dados.firebaseapp.com',
@@ -2916,7 +2742,7 @@ const FIREBASE_CONFIG = {
 const GOOGLE_WEB_CLIENT_ID = '610010224382-u6eb0lhs8713bivv6j9gtl6t8lkk87gu.apps.googleusercontent.com';   // login nativo no app Android
 const FB_LISTS = ['incomes', 'categories', 'cards', 'fixed', 'tx', 'settlements', 'savings', 'extras', 'moves', 'voided'];
 const FB_COLS = [...FB_LISTS, 'merchants'];
-function isFire(){ return cfg?.backend === 'firebase'; }
+function isFire(){ return !!cfg && !cfg.demo; }
 let fb = null, fbAuth = null, fbDb = null, fbUnsub = [], fbRaw = {}, fbOrd = {}, fbMetaS = {}, fbLoaded = false, fbNeedLogin = false, fbLoginMsg = '';
 let fbReadyRes; const fbReady = new Promise(r => fbReadyRes = r);
 
@@ -3075,31 +2901,12 @@ function renderLogin(){
 }
 async function fbLogout(){ try{ fbStop(); if (fb) await fb.signOut(fbAuth); }catch(e){} }
 
-/* ===== migração GitHub → Firebase (um aparelho faz; o outro é avisado e só entra) ===== */
-let movedAway = false;
-const movedToFire = () => !isFire() && cfg && !cfg.demo && (movedAway || D()?.settings?.movedTo === 'firebase');
-function fbReplay(){                       // lançamentos que ficaram na fila do GitHub quando os dados mudaram de lugar
+/* alterações feitas antes de os dados do Firebase chegarem (ou que estavam na fila do app Android) */
+function fbReplay(){
   let ops = []; try{ ops = JSON.parse(localStorage.getItem('fbReplay') || '[]'); }catch(e){}
   if (!ops.length) return;
   localStorage.removeItem('fbReplay');
-  for (const op of ops) if (op.t !== 'archived') fbDispatch(op);
-  toast(`${ops.length} alteração(ões) que estavam esperando foram salvas no Firebase`);
-}
-function switchToFire(){
-  if (pending.length) localStorage.setItem('fbReplay', JSON.stringify(pending.filter(op => !(op.t === 'settings' && op.p?.movedTo))));
-  cfg = {...cfg, backend: 'firebase'}; saveCfg();
-  arch = {}; saveArch(); pending = []; base = null; persist(); location.reload();
-}
-function renderMoved(){
-  $('#nav').style.display = 'none'; $('#fab').style.display = 'none';
-  const moved = movedToFire();
-  $('#app').innerHTML = `<div class="card"><h2>☁️ ${moved ? 'Os dados mudaram de lugar' : 'Nova forma de guardar os dados'}</h2>
-    <p>${moved ? 'O outro celular já passou os dados para o <b>Firebase</b>.' : 'O app agora guarda os dados no <b>Firebase</b> (Google), com atualização na hora entre os dois celulares.'}
-    É só entrar com a sua conta Google: ${moved ? 'os dados já estão lá' : 'os dados vão junto'}.</p>
-    ${pending.length ? `<div class="note">${pending.length} alteração(ões) deste celular ainda não foram salvas: vão junto para o Firebase.</div>` : ''}
-    ${canGoogleLogin() ? `<div class="actions"><button onclick="${moved ? 'switchToFire()' : 'migrateToFire()'}">Entrar com Google e continuar</button></div>`
-      : `<div class="note">Primeiro atualize o app (a versão nova entra com Google).</div>${vUpdateCard() || `<div class="small mute">Procurando a versão nova…</div>`}
-         <div class="actions"><button class="ghost sm" onclick="location.href='https://github.com/marcelom1/financas-app/releases/latest'">Abrir página de download</button></div>`}</div>`;
+  for (const op of ops) fbDispatch(op);
 }
 function renderWho(){
   $('#nav').style.display = 'none'; $('#fab').style.display = 'none';
@@ -3108,31 +2915,6 @@ function renderWho(){
 }
 function setupFire(){ cfg = {backend: 'firebase'}; saveCfg(); fbNeedLogin = true; render(); fbInit().catch(() => {}); }
 function vFirebaseCard(){ return `<div class="small">Dados no <b>Firebase</b> · conta <b>${esc(fbAuth?.currentUser?.email || '…')}</b></div>`; }
-async function migrateToFire(){
-  if (!cfg || cfg.demo || isFire()) return;
-  if (!canGoogleLogin()) return toast('Atualize o app Android antes');
-  if (movedToFire()) return switchToFire();
-  await sync(); if (pending.length) return toast('Ainda há alterações não salvas no GitHub. Tente de novo com internet.');
-  if (!await ask('Copiar todos os dados para o Firebase e passar a usar ele? O GitHub fica guardado como cópia.', {ok: 'Migrar'})) return;
-  try{
-    setSync('⟳ migrando'); await fbSignIn(); if (!fbAuth.currentUser) return setSync('✓ salvo');
-    const has = !(await fb.getDocsFromServer(fb.collection(fbDb, 'tx'))).empty;
-    if (has){
-      if (!await ask('O Firebase já tem dados. Usar os dados que já estão lá (sem copiar de novo)?', {ok: 'Usar os de lá'})) return setSync('✓ salvo');
-    } else {
-      const all = structuredClone(D()); delete all.dropped; delete all.archYears;
-      all.settings = {...(all.settings || {}), migratedAt: today()};
-      fbOrd = {}; FB_LISTS.forEach(col => { fbOrd[col] = {}; (all[col] || []).forEach((x, i) => { fbOrd[col][String(x.id)] = i + 1; }); });
-      await fbWrite(null, all);
-      for (const col of FB_COLS){                      // confere se chegou tudo
-        const n = (await fb.getDocsFromServer(fb.collection(fbDb, col))).size, want = col === 'merchants' ? Object.keys(all.merchants || {}).length : (all[col] || []).filter(x => x?.id != null).length;
-        if (n !== want) throw new Error(`${col}: ${n} de ${want}`);
-      }
-    }
-    dispatch('settings', {movedTo: 'firebase', movedAt: today()}); await waitSynced();   // avisa o outro celular pelo GitHub
-    toast('✓ Dados copiados para o Firebase'); switchToFire();
-  }catch(e){ console.error(e); setSync('⚠ migração falhou'); toast('A migração falhou e nada mudou: ' + (e.code || e.message)); }
-}
 
 /* ================= início ================= */
 setTheme(localStorage.getItem('theme') || 'dark');
@@ -3181,7 +2963,7 @@ function toggleHide(){ hideValues = !hideValues; localStorage.setItem('hideValue
 applyHide();
 
 if (isFire()){ if (base){ recompute(); start(); } else render(); setSync('…'); fbConnect(); setTimeout(handleIncoming, 50); setTimeout(() => autoProcess(), 2500); }
-else if (cfg){ start(); setTimeout(handleIncoming, 50); setTimeout(() => autoProcess(), 2500); cfg.demo ? setSync('modo demo') : (setSync(pending.length ? `⚠ ${pending.length} pendente(s)` : '…'), sync()); } else render();
+else if (cfg){ recompute(); start(); setTimeout(handleIncoming, 50); setTimeout(() => autoProcess(), 2500); setSync('modo demo'); } else render();
 document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && sync());
 addEventListener('online', () => sync());
 }
