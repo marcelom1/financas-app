@@ -27,6 +27,7 @@ html,body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.4 system-ui
 body{padding:env(safe-area-inset-top) 0 calc(76px + env(safe-area-inset-bottom))}
 header{position:sticky;top:0;z-index:5;background:var(--bg);padding:12px 16px 8px;display:flex;align-items:center;gap:8px}
 header h1{font-size:18px;margin:0;flex:1}
+.avatar{width:44px;height:44px;border-radius:50%;flex:none;display:flex;align-items:center;justify-content:center;background:var(--pri);color:#fff;font-size:20px;font-weight:700}
 #eye{background:none;border:0;color:var(--ink);padding:6px;border-radius:50%;display:flex;cursor:pointer;font-size:0}
 #eye:active{background:var(--line)}
 body.hideV .mv{filter:blur(7px);user-select:none;-webkit-user-select:none}
@@ -588,7 +589,8 @@ function vAjustes(){
 </div><div class="grp"><h3 class="sub">Apagar dados</h3>
     <div class="small mute">Para limpar os testes ou começar do zero. Vale para os dois celulares.</div>
     <div class="actions"><button class="danger" onclick="openReset('mov')">Apagar movimentações</button></div>
-    <div class="actions"><button class="danger" onclick="openReset('all')">Apagar tudo</button></div></div>`);
+    <div class="actions"><button class="danger" onclick="openReset('all')">Apagar tudo</button></div></div>`)
+  + vAccountCard();
 }
 
 function renderSetup(){
@@ -2914,6 +2916,21 @@ function renderWho(){
     <div class="seg">${['a', 'b'].map(k => `<button class="chip" onclick="cfg.me='${k}';saveCfg();start()">${esc(pname(k))}</button>`).join('')}</div></div>`;
 }
 function setupFire(){ cfg = {backend: 'firebase'}; saveCfg(); fbNeedLogin = true; render(); fbInit().catch(() => {}); }
+/* cartão "Conta" no fim dos Ajustes (igual ao app de ordens de serviço): com que conta Google este aparelho está */
+function vAccountCard(){
+  if (cfg.demo) return `<div class="card"><h2>Conta</h2><div class="small mute">Modo demonstração: os dados ficam só neste aparelho.</div>
+    <div class="actions"><button class="ghost" onclick="disconnect()">Sair da demonstração</button></div></div>`;
+  const u = fbAuth?.currentUser, nome = u?.displayName || '', email = u?.email || '';
+  const ini = (nome || email || '?').trim()[0].toUpperCase();
+  return `<div class="card"><h2>Conta</h2>
+    <div style="display:flex;gap:12px;align-items:center">
+      ${u?.photoURL ? `<img src="${esc(u.photoURL)}" alt="" referrerpolicy="no-referrer" style="width:44px;height:44px;border-radius:50%;flex:none" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'avatar',textContent:'${esc(ini)}'}))">`
+        : `<div class="avatar">${esc(ini)}</div>`}
+      <div style="min-width:0"><b>${esc(nome || 'Conta Google')}</b><div class="small mute" style="overflow-wrap:anywhere">${esc(email || 'carregando…')}</div></div>
+    </div>
+    <div class="small mute" style="margin-top:8px">Este celular é de <b>${esc(pname(cfg.me || 'a'))}</b>.</div>
+    <div class="actions"><button class="ghost" onclick="disconnect()">Sair da conta</button></div></div>`;
+}
 function vFirebaseCard(){ return `<div class="small">Dados no <b>Firebase</b> · conta <b>${esc(fbAuth?.currentUser?.email || '…')}</b></div>`; }
 
 /* ================= início ================= */
