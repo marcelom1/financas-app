@@ -1,6 +1,6 @@
 # Nossas Finanças 💑
 
-Um app de finanças só de vocês dois. O app fica no **GitHub Pages** e os dados num **repositório privado**. Não precisa de servidor nem de mensalidade.
+Um app de finanças só de vocês dois. O app fica no **GitHub Pages** e os dados no **Firebase (Firestore)**, com login Google. Não precisa de servidor nem de mensalidade.
 
 ## O que tem na versão 1
 
@@ -12,82 +12,28 @@ Um app de finanças só de vocês dois. O app fica no **GitHub Pages** e os dado
 - **Acerto entre vocês**: mostra quem deve quanto pra quem, com botão pra registrar o Pix do acerto.
 - **Reservas**: quanto cada um tem guardado, mais a reserva do casal.
 - **Funciona offline**: lançamentos sem internet ficam na fila e sobem quando a conexão voltar.
-- Cada alteração vira um **commit** no repositório de dados, então vocês têm histórico completo e backup.
+- **Tempo real**: o que um lança aparece na hora no celular do outro.
+- **Ocultar valores** (olhinho no topo), para mostrar o app a alguém.
 
-## Como instalar (uns 10 minutos, uma vez só)
+## Onde ficam os dados
 
-### 1. Repositório dos dados (PRIVADO)
-1. No GitHub, vá em **New repository**.
-2. Nome: `financas-dados`, visibilidade **Private** e marque **Add a README file**.
-3. Clique em **Create**. O app cria o `data.json` sozinho no primeiro uso.
+- **Firebase**, projeto `financas-dados`: um documento por item (`tx`, `fixed`, `cards`, `merchants`...) e o resto em `config/main`.
+- Só as contas Google listadas nas **regras do Firestore** (no console do Firebase, fora deste repositório) conseguem ler ou gravar.
+- Os valores de `FIREBASE_CONFIG` no `index.html` não são secretos: quem protege os dados são as regras.
+- Backup: **Ajustes → Dados e conexão → Baixar backup**.
+- O repositório `financas-dados` (GitHub) foi usado até dezembro de 2026 e ficou só como cópia antiga.
 
-### 2. Repositório do app (público, só o código)
-O código não tem nenhum dado nem senha, então pode ser público. O GitHub Pages é grátis em repositório público.
-1. Crie outro repositório chamado `financas-app`, com visibilidade **Public**.
-2. Clique em **Add file → Upload files** e envie **todos os arquivos desta pasta**.
-3. Vá em **Settings → Pages → Source: Deploy from a branch**, escolha a branch `main` e a pasta `/ (root)`, e clique em **Save**.
-4. Em 1 ou 2 minutos o app estará em **https://marcelom1.github.io/financas-app/**.
+## App Android
 
-### 3. Tokens de acesso (um por celular)
-1. Vá em **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**.
-2. Nome: `financas-celular-eu`. Em Expiration, escolha até 1 ano (depois é só gerar outro).
-3. Em **Repository access**, marque **Only select repositories** e escolha `financas-dados`.
-4. Em **Permissions → Repository permissions → Contents**, escolha **Read and write**.
-5. Gere o token e copie (começa com `github_pat_`).
-6. Repita para criar o `financas-celular-ela`. Assim, se um celular for perdido, você revoga só aquele token.
+A pasta `android/` tem o app Android: abre as telas do GitHub Pages, lê as notificações de compra do banco e faz o login com Google pela janela nativa.
+Cada alteração nela gera um APK novo em **Releases** deste repositório (GitHub Actions), e o app oferece a atualização sozinho.
+A chave de assinatura fica nos Secrets do repositório (`ANDROID_KEYSTORE_B64` e `ANDROID_KEYSTORE_PASSWORD`), nunca no código.
 
-> A sua namorada não precisa de conta no GitHub: o celular dela usa um token criado na sua conta.
-> Se no futuro ela quiser ter conta própria, é só adicioná-la como colaboradora do `financas-dados` e ela gera o próprio token.
+## Estrutura
 
-### 4. No celular
-1. Abra o endereço do app.
-2. Para instalar na tela inicial:
-   - **iPhone (Safari):** Compartilhar → **Adicionar à Tela de Início**.
-   - **Android (Chrome):** menu ⋮ → **Instalar app**.
-3. Preencha o seu usuário do GitHub, `financas-dados` e o token, e toque em **Conectar**.
-4. Em **Ajustes**: coloque os nomes, escolha "quem está usando este celular", cadastre os salários, os cartões (dia de fechamento e vencimento) e as despesas fixas.
-
-Para só conhecer o app antes, use o botão **"Só testar (modo demonstração)"**. Ele usa dados de exemplo salvos só no aparelho.
-
-## Lançar a partir da notificação ou do print
-
-No botão **+** há dois atalhos:
-- **📋 Colar notificação**: cole o texto da notificação ou do SMS do banco. O app preenche valor, estabelecimento, cartão (pelo final), parcelas, data e categoria.
-- **📷 Ler print**: escolha um print da notificação ou do comprovante. O app lê o texto da imagem (precisa de internet).
-
-Para o app reconhecer de qual cartão é a compra, cadastre os **4 últimos dígitos** de cada cartão em Ajustes → Cartões.
-
-### Android
-- **Compartilhar**: com o app instalado, ele aparece na lista de "Compartilhar". Mande pra ele um SMS ou um print.
-- **Automático com MacroDroid** (grátis): crie uma macro com gatilho **Notificação recebida** (app do banco, texto contém `R$`) e ação **Abrir site/URL**:
-  `https://marcelom1.github.io/financas-app/?texto=` + título e texto da notificação.
-  Coloque `&auto=1` no fim para lançar direto, sem confirmar. Dá pra ajustar o lançamento depois, no Extrato.
-
-### iPhone
-- O iOS não deixa apps lerem as notificações, então use o **📷 Ler print**.
-- Para compras com **Apple Pay**, use o app Atalhos: **Automação → Transação** (escolha os cartões) → ação **Abrir URLs**:
-  `https://marcelom1.github.io/financas-app/?valor=[Valor]&desc=[Estabelecimento]&cartao=[Cartão]`
-  Se o link abrir no Safari em vez do app instalado, conecte o app no Safari uma vez (mesmo usuário, repositório e token).
-
-### Parâmetros aceitos no link
-`valor`, `desc`, `cartao` (nome ou final), `parcelas`, `texto` (notificação inteira) e `auto=1` (salva direto).
-
-## Como funciona a conta
-
-- **Proporcional:** se um ganha R$ 6.000 e o outro R$ 4.000, um gasto de R$ 100 fica R$ 60 / R$ 40.
-  O app usa o salário vigente no mês do gasto, então um aumento não muda os meses anteriores.
-- **Acerto:** se a Ana pagou o mercado (proporcional), o Bruno fica devendo a parte dele pra Ana, e vice-versa. O app compensa tudo e mostra um único valor.
-- **Parcelas no cartão:** cada parcela entra no mês da fatura em que cai. O acerto só conta as parcelas que já foram faturadas até o mês atual.
-- **Fechamento do cartão:** compras feitas a partir do dia do fechamento vão pra fatura seguinte.
-
-## Segurança
-- Os dados ficam no repositório **privado**. O app público não tem nenhum dado.
-- O token fica salvo só no celular e só tem acesso ao `financas-dados`.
-- Em **Ajustes → Baixar backup** você baixa uma cópia completa em JSON.
-
-## Próximas fases (ideias)
-- Metas (viagem, casamento) com barra de progresso.
-- Orçamento por categoria com alerta.
-- Lembrete de contas a vencer por e-mail (GitHub Actions).
-- Importar extrato do banco (OFX/CSV).
-- Gráficos de evolução mês a mês.
+```
+index.html          o app inteiro (telas, cálculos, Firebase)
+vendor/firebase.js  Firebase empacotado (o mesmo do app de ordens de serviço)
+sw.js               funcionamento offline
+android/            app Android
+```

@@ -534,9 +534,10 @@ function monthNav(fixedView){
 function render(){
   if (BG) return;
   if (!cfg) return renderSetup();
-  if (isFire() && fbNeedLogin) return renderLogin();
+  if (isFire() && (fbNeedLogin || (fbAuthKnown && !fbAuth.currentUser))) return renderLogin();
   if (isFire() && !view){ $('#nav').style.display = 'none'; $('#app').innerHTML = '<div class="empty">Carregando os dados…</div>'; return; }
-  if (movedToFire()) return renderMoved();
+  if (isFire() && !cfg.me) return renderWho();
+  if (!isFire() && !cfg.demo) return renderMoved();          // ainda no GitHub: precisa passar para o Firebase
   if (tab === 'reservas'){ tab = 'planejar'; planMode = 'reserva'; }          // nomes antigos das abas
   if (tab === 'cartoes'){ tab = 'extrato'; extrMode = 'faturas'; }
   try{ pushReminders(); }catch(e){}
@@ -740,7 +741,7 @@ function vAjustes(){
     ${cfg.demo || isFire() ? '' : '<div class="actions"><button class="ghost" onclick="openToken()">Trocar token</button></div>'}
     <div class="actions"><button class="danger" onclick="disconnect()">Desconectar</button></div>
     <div class="small mute" style="margin-top:8px">Versão das telas: <b>${APP_VERSION}</b></div>
-    ${isFire() ? '' : '<div class="small mute" style="margin-top:8px">Dica: o token vence na data que você escolheu no GitHub. Quando vencer, gere outro e use "Trocar token". Nada se perde.</div>'}</div>${isFire() ? '' : vFirebaseCard()}<div class="grp"><h3 class="sub">Apagar dados</h3>
+    ${isFire() ? '' : '<div class="small mute" style="margin-top:8px">Dica: o token vence na data que você escolheu no GitHub. Quando vencer, gere outro e use "Trocar token". Nada se perde.</div>'}</div><div class="grp"><h3 class="sub">Apagar dados</h3>
     <div class="small mute">Para limpar os testes ou começar do zero. Vale para os dois celulares.</div>
     <div class="actions"><button class="danger" onclick="openReset('mov')">Apagar movimentações</button></div>
     <div class="actions"><button class="danger" onclick="openReset('all')">Apagar tudo</button></div></div>`);
@@ -749,12 +750,8 @@ function vAjustes(){
 function renderSetup(){
   $('#nav').style.display = 'none'; $('#fab').style.display = 'none';
   $('#app').innerHTML = `<div class="card"><h2>Bem-vindos 👋</h2>
-    <p>Este app guarda os dados de vocês num arquivo dentro de um <b>repositório privado</b> no GitHub. Cada lançamento vira um commit, então vocês têm histórico e backup automáticos.</p>
-    <label>Usuário do GitHub (dono do repositório)</label><input id="s_owner" placeholder="ex: joaosilva" autocapitalize="off">
-    <label>Repositório privado dos dados</label><input id="s_repo" value="financas-dados" autocapitalize="off">
-    <label>Token de acesso (fine-grained)</label><input id="s_token" type="password" placeholder="github_pat_..." autocapitalize="off">
-    <div class="note">O token fica salvo só neste aparelho. Crie um token com acesso <b>apenas</b> ao repositório de dados e permissão <b>Contents: Read and write</b>. Veja o README.</div>
-    <div class="actions"><button onclick="connect()">Conectar</button></div>
+    <p>Os dados de vocês ficam no <b>Firebase</b> (Google), sincronizados na hora entre os dois celulares e funcionando sem internet. Só as contas Google autorizadas conseguem ver.</p>
+    <div class="actions"><button onclick="setupFire()">Entrar com Google</button></div>
     <div class="actions"><button class="ghost" onclick="startDemo()">Só testar (modo demonstração)</button></div></div>`;
 }
 async function connect(){
@@ -2658,7 +2655,6 @@ function pickPrint(){ const key = localStorage.getItem('geminiKey'), i = documen
 /* Links vindos de atalhos/automação/compartilhar:  ?valor=45,90&desc=Padaria&cartao=1234  ou  ?texto=<notificação>  (&auto=1 salva direto) */
 async function handleIncoming(){
   const q = new URLSearchParams(location.search);
-  if (q.get('firebase') === '1'){ localStorage.setItem('fbBeta', '1'); q.delete('firebase'); if (![...q.keys()].length) history.replaceState(null, '', location.pathname); }   // libera o botão de migrar
   if (![...q.keys()].length) return;
   history.replaceState(null, '', location.pathname);
   if (!cfg) return toast('Conecte o app primeiro');
@@ -2841,12 +2837,12 @@ function vAndroidCard(){
 /* ---- atualização automática do app Android ---- */
 let updInfo = null, updChecked = 0, updMsg = '';
 const verNum = v => +((String(v).match(/(\d+)\s*$/) || [0, 0])[1]);
+const APK_RELEASES = 'https://api.github.com/repos/marcelom1/financas-app/releases';   // público: não precisa de token
 async function checkAppUpdate(force){
   if (!isAndroidApp || !cfg || cfg.demo) return;
   if (!force && Date.now() - updChecked < 30 * 60e3) return; updChecked = Date.now();
   try{
-    const r = await fetch(`https://api.github.com/repos/${cfg.owner}/${cfg.repo}/releases/latest`, {cache:'no-store',
-      headers:{Authorization:`Bearer ${cfg.token}`, Accept:'application/vnd.github+json', 'X-GitHub-Api-Version':'2022-11-28'}});
+    const r = await fetch(APK_RELEASES + '/latest', {cache:'no-store', headers:{Accept:'application/vnd.github+json', 'X-GitHub-Api-Version':'2022-11-28'}});
     if (!r.ok) return;
     const j = await r.json(), asset = (j.assets || []).find(a => a.name.endsWith('.apk'));
     const had = !!updInfo;
@@ -2869,7 +2865,7 @@ function doAppUpdate(){
     setUpdMsg('Primeiro ative "Permitir desta fonte" para o Finanças na tela que vai abrir. Depois volte e toque em Atualizar de novo.');
     return Android.openInstallPermission();
   }
-  setUpdMsg('Baixando… 0%'); Android.installUpdate(updInfo.url, cfg.token);
+  setUpdMsg('Baixando… 0%'); Android.installUpdate(updInfo.url, cfg.token || '');
 }
 window.onUpdateProgress = p => setUpdMsg(p < 100 ? `Baixando… ${p}%` : 'Baixado! Na tela do Android, toque em "Atualizar" (ou "Instalar").');
 window.onUpdateError = m => { setUpdMsg('Não consegui baixar (' + m + '). Tente de novo com internet.'); };
@@ -2921,7 +2917,6 @@ const GOOGLE_WEB_CLIENT_ID = '610010224382-u6eb0lhs8713bivv6j9gtl6t8lkk87gu.apps
 const FB_LISTS = ['incomes', 'categories', 'cards', 'fixed', 'tx', 'settlements', 'savings', 'extras', 'moves', 'voided'];
 const FB_COLS = [...FB_LISTS, 'merchants'];
 function isFire(){ return cfg?.backend === 'firebase'; }
-const fbBeta = () => new URLSearchParams(location.search).get('firebase') === '1' || localStorage.getItem('fbBeta') === '1';
 let fb = null, fbAuth = null, fbDb = null, fbUnsub = [], fbRaw = {}, fbOrd = {}, fbMetaS = {}, fbLoaded = false, fbNeedLogin = false, fbLoginMsg = '';
 let fbReadyRes; const fbReady = new Promise(r => fbReadyRes = r);
 
@@ -2934,7 +2929,8 @@ async function fbInit(){
   m.getRedirectResult(fbAuth).catch(e => console.error(e));
   fb = m;
 }
-const fbCurrentUser = () => new Promise(res => { const off = fb.onAuthStateChanged(fbAuth, u => { off(); res(u); }); });
+let fbAuthKnown = false;   // o Firebase já disse se há login salvo (evita piscar a tela de login ao abrir)
+const fbCurrentUser = () => new Promise(res => { const off = fb.onAuthStateChanged(fbAuth, u => { off(); fbAuthKnown = true; res(u); }); });
 /* No app Android o Google bloqueia o login dentro da tela do app: lá o login é pela janela nativa (Android.googleSignIn) */
 function androidGoogleToken(){
   return new Promise((ok, fail) => {
@@ -3096,21 +3092,26 @@ function switchToFire(){
 }
 function renderMoved(){
   $('#nav').style.display = 'none'; $('#fab').style.display = 'none';
-  $('#app').innerHTML = `<div class="card"><h2>☁️ Os dados mudaram de lugar</h2>
-    <p>O outro celular passou os dados para o <b>Firebase</b>. A partir de agora entre com a sua conta Google.</p>
+  const moved = movedToFire();
+  $('#app').innerHTML = `<div class="card"><h2>☁️ ${moved ? 'Os dados mudaram de lugar' : 'Nova forma de guardar os dados'}</h2>
+    <p>${moved ? 'O outro celular já passou os dados para o <b>Firebase</b>.' : 'O app agora guarda os dados no <b>Firebase</b> (Google), com atualização na hora entre os dois celulares.'}
+    É só entrar com a sua conta Google: ${moved ? 'os dados já estão lá' : 'os dados vão junto'}.</p>
     ${pending.length ? `<div class="note">${pending.length} alteração(ões) deste celular ainda não foram salvas: vão junto para o Firebase.</div>` : ''}
-    ${canGoogleLogin() ? '<div class="actions"><button onclick="switchToFire()">Continuar</button></div>' : '<div class="note">Primeiro atualize o app Android (Ajustes → Atualizar), depois volte aqui.</div>'}</div>`;
+    ${canGoogleLogin() ? `<div class="actions"><button onclick="${moved ? 'switchToFire()' : 'migrateToFire()'}">Entrar com Google e continuar</button></div>`
+      : `<div class="note">Primeiro atualize o app (a versão nova entra com Google).</div>${vUpdateCard() || `<div class="small mute">Procurando a versão nova…</div>`}
+         <div class="actions"><button class="ghost sm" onclick="location.href='https://github.com/marcelom1/financas-app/releases/latest'">Abrir página de download</button></div>`}</div>`;
 }
-function vFirebaseCard(){
-  if (isFire()) return `<div class="small">Dados no <b>Firebase</b> · conta <b>${esc(fbAuth?.currentUser?.email || '…')}</b></div>`;
-  if (cfg.demo || !fbBeta()) return '';
-  return `<div class="grp"><h3 class="sub">☁️ Firebase</h3>
-    <div class="small mute">Copia todos os dados (inclusive anos arquivados) para o Firebase e passa a usar ele. O GitHub fica guardado como cópia de segurança. O outro celular é avisado e só precisa entrar com Google.</div>
-    <div class="actions"><button onclick="migrateToFire()" ${canGoogleLogin() ? '' : 'disabled'}>Migrar para o Firebase</button></div></div>`;
+function renderWho(){
+  $('#nav').style.display = 'none'; $('#fab').style.display = 'none';
+  $('#app').innerHTML = `<div class="card"><h2>Quem é você?</h2><div class="small mute" style="margin-bottom:10px">Este celular é de:</div>
+    <div class="seg">${['a', 'b'].map(k => `<button class="chip" onclick="cfg.me='${k}';saveCfg();start()">${esc(pname(k))}</button>`).join('')}</div></div>`;
 }
+function setupFire(){ cfg = {backend: 'firebase'}; saveCfg(); fbNeedLogin = true; render(); fbInit().catch(() => {}); }
+function vFirebaseCard(){ return `<div class="small">Dados no <b>Firebase</b> · conta <b>${esc(fbAuth?.currentUser?.email || '…')}</b></div>`; }
 async function migrateToFire(){
   if (!cfg || cfg.demo || isFire()) return;
   if (!canGoogleLogin()) return toast('Atualize o app Android antes');
+  if (movedToFire()) return switchToFire();
   await sync(); if (pending.length) return toast('Ainda há alterações não salvas no GitHub. Tente de novo com internet.');
   if (!await ask('Copiar todos os dados para o Firebase e passar a usar ele? O GitHub fica guardado como cópia.', {ok: 'Migrar'})) return;
   try{
