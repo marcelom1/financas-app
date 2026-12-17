@@ -792,9 +792,10 @@ function saveTx(id){
   }
   const m = val('method'), isCard = m.startsWith('card:'), old = id ? D().tx.find(x => x.id === id) : window._txExtra || {};
   const payer = val('payer'), paidA = payer === 'both' ? parseMoney($('#f_paidA').value) || 0 : undefined, fixedYm = $('#f_fixedYm')?.value;
+  const notifAt = !id && window._notifId ? notifPending().find(x => x.id === window._notifId)?.time : undefined;   // veio de uma notificação
   if (payer === 'both' && !(paidA > 0 && paidA < amount)) return toast(`Informe quanto ${pname('a')} pagou (entre zero e o total)`);
   dispatch('tx', {...old, id: id || uid(), amount, desc: $('#f_desc').value.trim(), category: val('cat'), payer, paidA, split: val('split'),
-    date: $('#f_date').value || today(), method: isCard ? 'Cartão' : m, card: isCard ? m.slice(5) : null, installments: isCard ? Number($('#f_inst').value) : 1, ...(fixedYm && old.fixedId ? {fixedYm} : {})});
+    date: $('#f_date').value || today(), method: isCard ? 'Cartão' : m, card: isCard ? m.slice(5) : null, installments: isCard ? Number($('#f_inst').value) : 1, ...(fixedYm && old.fixedId ? {fixedYm} : {}), ...(notifAt ? {notifAt} : {})});
   if (!id && window._notifId){ removeNotif(window._notifId); window._notifId = null; }
   closeSheet();
   const firstYm = parts(D().tx.find(t => t.id === (id || D().tx[D().tx.length - 1].id)) || {date: today(), amount: 0})[0]?.ym || ymOf(today());
@@ -1208,8 +1209,31 @@ const autoLog = () => lsGet('autoLaunched');
 /* Pix que você manda para outra conta sua aparece duas vezes (saída num banco, entrada no outro) e não é gasto.
    Some sozinho: (1) quando o destinatário é você mesmo ou é caixinha/investimento; (2) quando uma saída e uma entrada
    do mesmo valor chegam de apps diferentes em até 15 minutos. Vão para "Ignoradas", de onde dá para recuperar. */
+/* O banco às vezes avisa a mesma compra duas vezes (ex.: "Supermercados Koch" às 19:41 e "Supermercados Koch Gaspar Bra"
+   às 19:46). Se a compra já virou lançamento a partir de outra notificação (automático ou tocando em Lançar), a repetida
+   vai sozinha para "Ignoradas" (dá para recuperar): mesmo valor, até 30 min de diferença e mesmo estabelecimento. */
+const notifTimeOf = t => t.notifAt || autoLog().find(x => x.txId === t.id)?.notif?.time || 0;
+function sameShop(a, b){
+  const x = merchantKey(a), y = merchantKey(b);
+  if (!x || !y) return true;                                     // uma delas veio sem nome: vale o valor e o horário
+  if (x.startsWith(y) || y.startsWith(x)) return true;
+  const w = x.split(' ')[0]; return w.length >= 4 && w === y.split(' ')[0];
+}
+function repeatedOf(it, p){
+  if (!p.amount || p.dir === 'in' || p.partner) return null;
+  return D().tx.find(t => t.amount === p.amount && notifTimeOf(t) && Math.abs(notifTimeOf(t) - it.time) <= 30 * 60e3 && sameShop(t.desc, p.desc || p.party));
+}
+function repeatedNotifs(bg){
+  if (!isAndroidApp || !cfg || !D()) return 0;
+  const reps = notifPending().filter(it => !it.kept).map(it => ({it, t: repeatedOf(it, parseNotif(it.text, it.app))})).filter(x => x.t);
+  if (!reps.length) return 0;
+  keepIgnored(reps.map(x => ({...x.it, reason: 'dup', dupOf: x.t.desc || ''}))); reps.forEach(x => removeNotif(x.it.id));
+  if (!bg) toast(`🔁 Aviso repetido de compra já lançada ignorado${reps.length > 1 ? ` (${reps.length})` : ''}`, {label: 'Ver', fn: () => { tab = 'extrato'; extrMode = 'inbox'; render(); }});
+  return reps.length;
+}
 function selfTransfers(bg){
   if (!isAndroidApp || !cfg || cfg.demo) return 0;
+  repeatedNotifs(bg);
   const all = notifPending().map(it => ({it, p: parseNotif(it.text, it.app)})).filter(x => !x.it.kept);
   const bills = all.filter(x => x.p.bill || x.p.promo);
   if (bills.length){
@@ -1241,7 +1265,7 @@ function autoProcess(bg){
     if (fm && fm.strong && Math.abs(fm.f.amount - p.amount) <= fm.f.amount * 0.3){      // conta fixa reconhecida pelo nome: marca como paga
       if (findDup(p.amount, date) || !Android.claimPending(it.id)) continue;
       const t = {id: uid(), amount: p.amount, desc: fm.f.desc, category: fm.f.category, payer: p.payer || fm.f.payer || cfg.me || 'a', split: fm.f.split, date,
-        method: p.card ? 'Cartão' : (p.method || 'Pix'), card: p.card || null, installments: 1, fixedId: fm.f.id, fixedYm: fm.ym, auto: true};
+        method: p.card ? 'Cartão' : (p.method || 'Pix'), card: p.card || null, installments: 1, fixedId: fm.f.id, fixedYm: fm.ym, auto: true, notifAt: it.time};
       dispatch('tx', t); n++;
       log.unshift({txId: t.id, desc: t.desc, amount: t.amount, cat: t.category, at: Date.now(), notif: it});
       if (bg && typeof Android.notifyAuto === 'function') Android.notifyAuto(`✓ Conta paga: ${t.desc} ${brl(t.amount)}`, 'toque para conferir');
@@ -1254,12 +1278,12 @@ function autoProcess(bg){
     if (!Android.claimPending(it.id)) continue;          // outro processo já pegou esta compra
     const last = D().tx.filter(t => merchantKey(t.desc) === key).sort((x, y) => y.date.localeCompare(x.date))[0];
     const t = {id: uid(), amount: p.amount, desc: p.desc, category: m.category, payer: p.payer || cfg.me || 'a', split: defaultSplit(p.desc, m.category), date,
-      method: p.card ? 'Cartão' : (p.method || 'Pix'), card: p.card || null, installments: p.card ? (p.installments || 1) : 1, auto: true};
+      method: p.card ? 'Cartão' : (p.method || 'Pix'), card: p.card || null, installments: p.card ? (p.installments || 1) : 1, auto: true, notifAt: it.time};
     dispatch('tx', t); n++;
     log.unshift({txId: t.id, desc: t.desc, amount: t.amount, cat: t.category, at: Date.now(), notif: it});
     if (bg && typeof Android.notifyAuto === 'function') Android.notifyAuto(`✓ Lançado: ${t.desc} ${brl(t.amount)}`, `${catOf(t.category).name.replace(/&amp;/g, '&')} · toque para conferir`);
   }
-  if (n){ lsSet('autoLaunched', log.slice(0, 40)); if (!bg) toast(n === 1 ? `✓ ${log[0].desc} lançado automaticamente` : `✓ ${n} compras lançadas automaticamente`); }
+  if (n){ lsSet('autoLaunched', log.slice(0, 40)); repeatedNotifs(true); if (!bg) toast(n === 1 ? `✓ ${log[0].desc} lançado automaticamente` : `✓ ${n} compras lançadas automaticamente`); }
   return n;
 }
 function undoAuto(txId){
@@ -2662,7 +2686,7 @@ function vInbox(){
           ${exists ? `<button class="ghost sm" onclick="undoAuto('${esc(x.txId)}')">Desfazer</button>` : ''}</div>`; }).join('') : '<div class="empty">Nenhuma ainda.</div>'}</div>
     <div class="card"><h2>🗑️ Ignoradas (últimos 30 dias)</h2>
       ${ign.length ? ign.map(it => { const p = parseNotif(it.text, it.app);
-        return `<div class="row"><div style="min-width:0;flex:1;user-select:none;-webkit-user-select:none;touch-action:manipulation" onpointerdown="tapIgnored('${esc(it.id)}')"><div>${it.reason === 'self' ? '<span class="small ok">↔️ entre suas contas</span> ' : it.reason === 'bill' ? '<span class="small ok">🧾 aviso de fatura</span> ' : it.reason === 'promo' ? '<span class="small ok">📣 propaganda</span> ' : ''}<b>${p.amount ? brl(p.amount) : '?'}</b> ${it.reason === 'self' ? (p.dir === 'in' ? 'entrou' : 'saiu') + (p.party ? ' · ' + esc(p.party) : '') : esc(p.desc || p.party || '')}</div>
+        return `<div class="row"><div style="min-width:0;flex:1;user-select:none;-webkit-user-select:none;touch-action:manipulation" onpointerdown="tapIgnored('${esc(it.id)}')"><div>${it.reason === 'self' ? '<span class="small ok">↔️ entre suas contas</span> ' : it.reason === 'bill' ? '<span class="small ok">🧾 aviso de fatura</span> ' : it.reason === 'promo' ? '<span class="small ok">📣 propaganda</span> ' : it.reason === 'dup' ? '<span class="small ok">🔁 repetida</span> ' : ''}<b>${p.amount ? brl(p.amount) : '?'}</b> ${it.reason === 'self' ? (p.dir === 'in' ? 'entrou' : 'saiu') + (p.party ? ' · ' + esc(p.party) : '') : esc(p.desc || p.party || '')}</div>
           <div class="small mute">${esc(it.app)} · ${fmtWhen(it.time)}</div></div>
           <button class="sm" onclick="restoreNotif(['${esc(it.id)}']);toast('Voltou para Aguardando você')">Recuperar</button></div>`; }).join('') : '<div class="empty">Nenhuma ignorada.</div>'}</div>`;
 }
