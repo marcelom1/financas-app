@@ -139,7 +139,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.21-3';
+const APP_VERSION = '2026.12.21-4';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -281,7 +281,7 @@ const D = () => view;
 function recompute(){ view = base || emptyData(); }
 
 /* cópia de segurança no app Android (para o "Reparar app" não perder conexão, PIN, preferências e alterações na fila) */
-const BACKUP_KEYS = ['cfg', 'lock', 'theme', 'defSplit', 'remind', 'autoLaunch', 'notifIgnored', 'notifRestored', 'autoLaunched', 'closingSeen', 'geminiKey', 'geminiModel', 'homeDetail', 'hideValues', 'fbReplay'];
+const BACKUP_KEYS = ['cfg', 'lock', 'theme', 'defSplit', 'remind', 'autoLaunch', 'notifIgnored', 'notifRestored', 'autoLaunched', 'closingSeen', 'geminiKey', 'geminiModel', 'notifLearn', 'homeDetail', 'hideValues', 'fbReplay'];
 let _bkT = null;
 function nativeBackup(){
   if (!window.Android || typeof Android.backup !== 'function' || BG) return;
@@ -1256,9 +1256,78 @@ function repeatedNotifs(bg){
   if (!bg) toast(`🔁 Aviso repetido de compra já lançada ignorado${reps.length > 1 ? ` (${reps.length})` : ''}`, {label: 'Ver', fn: () => { tab = 'extrato'; extrMode = 'inbox'; render(); }});
   return reps.length;
 }
+/* ===== IA para notificações em dúvida =====
+   Só o que passou pelo filtro do celular mas não tem cara clara de compra ("Compra aprovada", "Pix enviado"...) e não é
+   propaganda/fatura já conhecida vai para o Gemini (precisa da chave em Ajustes → IA). A resposta vira um "modelo"
+   aprendido (texto sem números): da próxima vez que chegar uma mensagem muito parecida, decide sozinho, sem IA.
+   O texto em si não fica guardado, só o modelo. Se a IA errar, recupere em Ignoradas: o app aprende o contrário. */
+const shapeOf = t => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\d+/g, '#').replace(/[^a-z#$ \n]/g, ' ').replace(/[ \t]+/g, ' ').trim();
+const titleShape = t => shapeOf(String(t || '').split('\n')[0]);
+const wordsOf = sh => [...new Set(sh.split(/\s+/).filter(w => w.length > 1))];
+const notifLearned = () => lsGet('notifLearn');
+function learnedOf(it){
+  const sh = shapeOf(it.text), ti = titleShape(it.text), ws = wordsOf(sh);
+  const okTitle = ti.split(' ').length >= 3 && !shapeOf(it.app).includes(ti);
+  let best = null, bs = 0;
+  for (const L of notifLearned()){
+    if (L.app && it.app && L.app !== it.app) continue;
+    if (L.shape === sh) return L;
+    if (okTitle && L.title === ti) return L;
+    const a = new Set(L.words), inter = ws.filter(w => a.has(w)).length, j = inter / (a.size + ws.length - inter || 1);
+    if (j >= 0.75 && j > bs){ best = L; bs = j; }
+  }
+  return best;
+}
+function learnNotif(it, buy, by){
+  const sh = shapeOf(it.text);
+  lsSet('notifLearn', [{shape: sh, title: titleShape(it.text), words: wordsOf(sh), app: it.app || '', buy, by, at: Date.now()},
+    ...notifLearned().filter(L => !(L.shape === sh && (L.app || '') === (it.app || '')))].slice(0, 200));
+}
+const doubtful = (it, p) => !it.kept && p.amount && !p.sure && !p.promo && !p.bill && !p.partner && p.dir !== 'in';
+const aiAsked = new Set();
+const awaitingAI = (it, p) => !!localStorage.getItem('geminiKey') && doubtful(it, p) && !learnedOf(it) && !aiAsked.has(it.id);
+async function aiTriage(bg){
+  if (!isAndroidApp || !cfg || cfg.demo || !localStorage.getItem('geminiKey')) return 0;
+  const list = notifPending().map(it => ({it, p: parseNotif(it.text, it.app)})).filter(x => awaitingAI(x.it, x.p)).slice(0, 10);
+  if (!list.length) return 0;
+  list.forEach(x => aiAsked.add(x.it.id));
+  let out;
+  try{
+    out = await geminiCall([{role: 'user', parts: [{text: list.map((x, i) => `#${i + 1} [app: ${x.it.app || '?'}]\n${x.it.text}`).join('\n\n')}]}],
+      'Você recebe notificações de celular que mencionam um valor em R$. Para cada uma, diga se ela avisa de um dinheiro que REALMENTE saiu ' +
+      'da conta ou do cartão da pessoa (compra, pagamento, Pix enviado, saque, débito, transferência feita) = true, ou se é outra coisa ' +
+      '(propaganda, oferta, limite disponível, empréstimo, investimento sugerido, lembrete, fatura, cashback, aviso de segurança) = false. ' +
+      'Responda SÓ um JSON: [{"n":1,"compra":true}, ...] com todas as notificações.');
+  }catch(e){ list.forEach(x => aiAsked.delete(x.it.id)); console.warn('IA notificação:', e.message); return 0; }
+  let arr = []; try{ arr = JSON.parse((out.match(/\[[\s\S]*\]/) || ['[]'])[0]); }catch(e){}
+  const no = [];
+  for (const r of arr){
+    const x = list[(+r.n || 0) - 1]; if (!x || typeof r.compra !== 'boolean') continue;
+    learnNotif(x.it, r.compra, 'ia');
+    if (!r.compra) no.push(x.it);
+  }
+  if (no.length){
+    keepIgnored(no.map(it => ({...it, reason: 'ia'}))); no.forEach(it => removeNotif(it.id));
+    if (!bg) toast(`🤖 A IA viu que não é compra${no.length > 1 ? ` (${no.length})` : ''}`, {label: 'Ver', fn: () => { tab = 'extrato'; extrMode = 'inbox'; render(); }});
+  }
+  return arr.length;
+}
+function learnedNotifs(bg){
+  const no = notifPending().map(it => ({it, p: parseNotif(it.text, it.app)})).filter(x => doubtful(x.it, x.p) && learnedOf(x.it)?.buy === false).map(x => x.it);
+  if (!no.length) return 0;
+  keepIgnored(no.map(it => ({...it, reason: 'ia'}))); no.forEach(it => removeNotif(it.id));
+  if (!bg) toast(`🤖 Parecida com outra que não era compra: ignorada${no.length > 1 ? ` (${no.length})` : ''}`, {label: 'Ver', fn: () => { tab = 'extrato'; extrMode = 'inbox'; render(); }});
+  return no.length;
+}
+async function aiThenAuto(bg){
+  const n = await aiTriage(bg).catch(() => 0);
+  if (n){ const k = autoProcess(bg); if (!bg) render(); return k; }
+  return 0;
+}
 function selfTransfers(bg){
   if (!isAndroidApp || !cfg || cfg.demo) return 0;
   repeatedNotifs(bg);
+  learnedNotifs(bg);
   const all = notifPending().map(it => ({it, p: parseNotif(it.text, it.app)})).filter(x => !x.it.kept);
   const bills = all.filter(x => x.p.bill || x.p.promo);
   if (bills.length){
@@ -1285,7 +1354,7 @@ function autoProcess(bg){
   const ms = D().merchants || {}, log = autoLog(); let n = 0;
   for (const it of nat){
     const p = parseNotif(it.text, it.app), date = p.date || new Date(it.time).toLocaleDateString('sv-SE');
-    if (!p.amount || p.dir === 'in' || p.partner) continue;
+    if (!p.amount || p.dir === 'in' || p.partner || awaitingAI(it, p)) continue;
     const fm = fixedMatch(p, date);
     if (fm && fm.strong && Math.abs(fm.f.amount - p.amount) <= fm.f.amount * 0.3){      // conta fixa reconhecida pelo nome: marca como paga
       if (findDup(p.amount, date) || !Android.claimPending(it.id)) continue;
@@ -1342,12 +1411,13 @@ async function runBackground(){
   try{
     if (cfg && !cfg.demo){
       await sync();                         // pega a versão mais nova (estabelecimentos, cartões...)
-      if (autoProcess(true)) await waitSynced();
+      const a = autoProcess(true), b = await aiThenAuto(true);
+      if (a || b) await waitSynced();
     }
   }catch(e){ console.error(e); }
   done();
 }
-window.onNewNotif = () => { if (cfg && !locked){ autoProcess(); render(); } else if (cfg) render(); };
+window.onNewNotif = () => { if (cfg && !locked){ autoProcess(); render(); aiThenAuto(); } else if (cfg) render(); };
 
 /* ================= importar fatura (CSV) ================= */
 /* Lê CSV de fatura de cartão (C6 e formatos parecidos), procura o que já foi lançado e importa só o que falta. */
@@ -2528,6 +2598,7 @@ function parseNotif(raw, appName){
   // propaganda do banco (ofertas, cartão novo, empréstimo, cashback...): não tem compra nenhuma
   const moved = /compra (aprovada|de r\$|realizada|no (cr[eé]dito|d[eé]bito))|aprovad[ao] (em|no|na|para)|voc[eê] (pagou|enviou|recebeu|transferiu|comprou|gastou)|pagamento (realizado|efetuado|aprovado|confirmado|recebido)|pix (enviado|recebido|realizado|agendado)|transfer[eê]ncia (enviada|recebida|realizada)|d[eé]bito (realizado|efetuado|em conta)|saque (realizado|efetuado|de r\$)|voc[eê] sacou|compra parcelada/i.test(text);
   out.promo = !moved && /pe[cç]a (o|j[aá]) (seu|sua)|\b\d+\s?% (off|de desconto|de cashback)|r\$ ?[\d.,]+ off|\boff\b na|anuidade gr[aá]tis|cashback|cupo[mn]|promo[cç][aã]o|oferta|aproveite|n[aã]o perca|frete gr[aá]tis|black friday|pr[eé]-aprovad|empr[eé]stimo|simule|limite (dispon[ií]vel )?(aumentou|maior|extra)|convide|indique|sorteio|concorra|conhe[cç]a|baixe o app|saiba mais|confira|novidade|vejo grandes compras|a partir de r\$|menor taxa|custos? ocultos?|sem custo|bitcoin|ethereum|cripto|volte a (comprar|usar|pedir|investir)|invista|investir (a partir|com|em)|rend(a|er|e) mais|seu (novo )?cart[aã]o (chegou|est[aá] (pronto|esperando))|ative (j[aá] )?(seu|sua|o|a)|cheque especial|novo limite|conquistou|suj(eito|\.)? ?(a )?an[aá]lise|para usar (se|quando) precisar|alterar (seu |o )?limite|dispon[ií]vel para (saque|pix|usar|voc[eê])/i.test(text);
+  out.sure = moved;
   out.self = !out.partner && !card && ((meFirst.length >= 3 && partyFirst === meFirst) ||
     /entre (suas|minhas) contas|para (voc[eê]|sua conta|si) mesm[oa]|mesma titularidade|guardou (na|no|em)|(na|para a|pra) (sua )?(caixinha|cofrinho)|aplica[cç][aã]o (realizada|feita)|investiu/i.test(text));
   if (out.dir === 'in' && !out.partner) out._warn = 'Parece um dinheiro <b>recebido</b>, não um gasto. Confira antes de salvar.';
@@ -2613,6 +2684,7 @@ const ignoredList = () => lsGet('notifIgnored').filter(x => Date.now() - x.ignor
 function keepIgnored(items){ lsSet('notifIgnored', [...items.map(x => ({...x, ignoredAt: Date.now()})), ...ignoredList().filter(x => !items.some(i => i.id === x.id))].slice(0, 60)); }
 function restoreNotif(ids){
   const ig = ignoredList(), back = ig.filter(x => ids.includes(x.id));
+  back.filter(x => x.reason === 'ia').forEach(x => learnNotif(x, true, 'você'));   // a IA errou: aprende que esse modelo é compra
   lsSet('notifIgnored', ig.filter(x => !ids.includes(x.id)));
   lsSet('notifRestored', [...back.map(({ignoredAt, reason, ...x}) => ({...x, kept: true})), ...lsGet('notifRestored').filter(x => !ids.includes(x.id))]);   // kept: não some de novo sozinho
   render();
@@ -2711,7 +2783,7 @@ function vInbox(){
           ${exists ? `<button class="ghost sm" onclick="undoAuto('${esc(x.txId)}')">Desfazer</button>` : ''}</div>`; }).join('') : '<div class="empty">Nenhuma ainda.</div>'}</div>
     <div class="card"><h2>🗑️ Ignoradas (últimos 30 dias)</h2>
       ${ign.length ? ign.map(it => { const p = parseNotif(it.text, it.app);
-        return `<div class="row"><div style="min-width:0;flex:1;user-select:none;-webkit-user-select:none;touch-action:manipulation" onpointerdown="tapIgnored('${esc(it.id)}')"><div>${it.reason === 'self' ? '<span class="small ok">↔️ entre suas contas</span> ' : it.reason === 'bill' ? '<span class="small ok">🧾 aviso de fatura</span> ' : it.reason === 'promo' ? '<span class="small ok">📣 propaganda</span> ' : it.reason === 'dup' ? '<span class="small ok">🔁 repetida</span> ' : ''}<b>${p.amount ? brl(p.amount) : '?'}</b> ${it.reason === 'self' ? (p.dir === 'in' ? 'entrou' : 'saiu') + (p.party ? ' · ' + esc(p.party) : '') : esc(p.desc || p.party || '')}</div>
+        return `<div class="row"><div style="min-width:0;flex:1;user-select:none;-webkit-user-select:none;touch-action:manipulation" onpointerdown="tapIgnored('${esc(it.id)}')"><div>${it.reason === 'self' ? '<span class="small ok">↔️ entre suas contas</span> ' : it.reason === 'bill' ? '<span class="small ok">🧾 aviso de fatura</span> ' : it.reason === 'promo' ? '<span class="small ok">📣 propaganda</span> ' : it.reason === 'dup' ? '<span class="small ok">🔁 repetida</span> ' : it.reason === 'ia' ? '<span class="small ok">🤖 IA: não é compra</span> ' : ''}<b>${p.amount ? brl(p.amount) : '?'}</b> ${it.reason === 'self' ? (p.dir === 'in' ? 'entrou' : 'saiu') + (p.party ? ' · ' + esc(p.party) : '') : esc(p.desc || p.party || '')}</div>
           <div class="small mute">${esc(it.app)} · ${fmtWhen(it.time)}</div></div>
           <button class="sm" onclick="restoreNotif(['${esc(it.id)}']);toast('Voltou para Aguardando você')">Recuperar</button></div>`; }).join('') : '<div class="empty">Nenhuma ignorada.</div>'}</div>`;
 }
@@ -2783,7 +2855,7 @@ function doAppUpdate(){
 }
 window.onUpdateProgress = p => setUpdMsg(p < 100 ? `Baixando… ${p}%` : 'Baixado! Na tela do Android, toque em "Atualizar" (ou "Instalar").');
 window.onUpdateError = m => { setUpdMsg('Não consegui baixar (' + m + '). Tente de novo com internet.'); };
-window.onAndroidResume = () => { if (cfg){ onBack(); render(); sync().then(() => autoProcess()); checkAppUpdate(); } };
+window.onAndroidResume = () => { if (cfg){ onBack(); render(); sync().then(() => { autoProcess(); aiThenAuto(); }); checkAppUpdate(); } };
 window.onAndroidBack = () => {
   if ($('#dlg').classList.contains('open')){ _dlgDone && _dlgDone(null); return true; }
   if ($('#sheet').classList.contains('open')){ closeSheet(); return true; }
@@ -3065,7 +3137,7 @@ function toggleHide(){ hideValues = !hideValues; localStorage.setItem('hideValue
 }
 applyHide();
 
-if (isFire()){ if (base){ recompute(); start(); } else render(); setSync('…'); fbConnect(); setTimeout(handleIncoming, 50); setTimeout(() => autoProcess(), 2500); }
+if (isFire()){ if (base){ recompute(); start(); } else render(); setSync('…'); fbConnect(); setTimeout(handleIncoming, 50); setTimeout(() => { autoProcess(); aiThenAuto(); }, 2500); }
 else if (cfg){ recompute(); start(); setTimeout(handleIncoming, 50); setTimeout(() => autoProcess(), 2500); setSync('modo demo'); } else render();
 document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && sync());
 addEventListener('online', () => sync());
