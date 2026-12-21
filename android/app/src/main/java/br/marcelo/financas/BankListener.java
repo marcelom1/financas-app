@@ -27,9 +27,9 @@ public class BankListener extends NotificationListenerService {
     static final String CHANNEL = "compras";
     private static final Pattern VALUE = Pattern.compile("R\\$\\s?\\d");
     private static final Pattern KEYWORDS = Pattern.compile(
-            "(?iu)(compra|pix|d[ée]bito|cr[ée]dito|pagamento|pago|aprovad|transa[çc][ãa]o|transfer[êe]ncia|gasto|cart[ãa]o|boleto|fatura)");
+            "(?iu)(compra(?!r)|pix|d[ée]bito|cr[ée]dito|pagamento|pago|aprovad|transa[çc][ãa]o|transfer[êe]ncia|gasto|cart[ãa]o|boleto|fatura)");
     private static final Pattern IGNORE = Pattern.compile(
-            "(?iu)(estorno|cashback|limite dispon|oferta|promo|cupom|desconto de|ganhe|empr[ée]stimo pr[ée]|rendeu|rendimento)");
+            "(?iu)(estorno|cashback|limite dispon|oferta|promo|cupom|desconto de|ganhe|empr[ée]stimo pr[ée]|rendeu|rendimento|a partir de R\\$|menor taxa|custos ocultos|aproveite|n[ãa]o perca)");
     // apps de conversa/e-mail: ignorados para não confundir mensagens de pessoas com compras
     private static final Set<String> BLOCKED = new HashSet<>(Arrays.asList(
             "com.whatsapp", "com.whatsapp.w4b", "org.telegram.messenger", "org.thoughtcrime.securesms",
