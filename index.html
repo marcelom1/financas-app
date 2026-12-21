@@ -139,7 +139,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.21-4';
+const APP_VERSION = '2026.12.21-5';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -220,6 +220,7 @@ function applyOp(d, op){
       const f = p.data || {};
       for (const k of IMPORT_LISTS){ if (!Array.isArray(f[k])) continue; d[k] = d[k] || []; for (const x of f[k]) if (x && x.id != null) up(k, x); }
       if (f.merchants && typeof f.merchants === 'object') d.merchants = {...(d.merchants || {}), ...f.merchants};
+      if (f.learn && typeof f.learn === 'object' && !Array.isArray(f.learn)) d.learn = {...(d.learn || {}), ...f.learn};
       if (f.people?.a && f.people?.b) d.people = {...d.people, ...f.people};
       for (const k of ['budgets', 'settings', 'funds']) if (f[k] && typeof f[k] === 'object' && !Array.isArray(f[k])) d[k] = {...(d[k] || {}), ...f[k]};
       break;
@@ -260,6 +261,7 @@ function applyOp(d, op){
     case 'extra': up('extras', p); break;
     case 'delExtra': del('extras', p.id); break;
     case 'settings': d.settings = {...d.settings, ...p}; break;
+    case 'learn': d.learn = {...(d.learn || {})}; for (const [k, v] of Object.entries(p)) d.learn[k] = v; break;   // modelos de notificação (compra ou não)
     case 'merchantAuto': if ((d.merchants || {})[p.key]) d.merchants = {...d.merchants, [p.key]: {...d.merchants[p.key], auto: p.auto}}; break;
     case 'delMerchant': d.merchants = {...(d.merchants || {})}; delete d.merchants[p.key]; break;
     case 'merchantsAuto':                                  // vários de uma vez: fixa a categoria atual e liga/desliga o automático
@@ -281,7 +283,7 @@ const D = () => view;
 function recompute(){ view = base || emptyData(); }
 
 /* cópia de segurança no app Android (para o "Reparar app" não perder conexão, PIN, preferências e alterações na fila) */
-const BACKUP_KEYS = ['cfg', 'lock', 'theme', 'defSplit', 'remind', 'autoLaunch', 'notifIgnored', 'notifRestored', 'autoLaunched', 'closingSeen', 'geminiKey', 'geminiModel', 'notifLearn', 'homeDetail', 'hideValues', 'fbReplay'];
+const BACKUP_KEYS = ['cfg', 'lock', 'theme', 'defSplit', 'remind', 'autoLaunch', 'notifIgnored', 'notifRestored', 'autoLaunched', 'closingSeen', 'geminiKey', 'geminiModel', 'homeDetail', 'hideValues', 'fbReplay'];
 let _bkT = null;
 function nativeBackup(){
   if (!window.Android || typeof Android.backup !== 'function' || BG) return;
@@ -1264,7 +1266,7 @@ function repeatedNotifs(bg){
 const shapeOf = t => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\d+/g, '#').replace(/[^a-z#$ \n]/g, ' ').replace(/[ \t]+/g, ' ').trim();
 const titleShape = t => shapeOf(String(t || '').split('\n')[0]);
 const wordsOf = sh => [...new Set(sh.split(/\s+/).filter(w => w.length > 1))];
-const notifLearned = () => lsGet('notifLearn');
+const notifLearned = () => Object.values(D()?.learn || {});
 function learnedOf(it){
   const sh = shapeOf(it.text), ti = titleShape(it.text), ws = wordsOf(sh);
   const okTitle = ti.split(' ').length >= 3 && !shapeOf(it.app).includes(ti);
@@ -1278,16 +1280,25 @@ function learnedOf(it){
   }
   return best;
 }
-function learnNotif(it, buy, by){
+const learnKey = (app, sh) => { let h = 5381; for (const c of (app || '') + '|' + sh) h = (h * 33 + c.charCodeAt(0)) >>> 0; return 'n' + h.toString(36) + sh.length.toString(36); };
+/* guardado junto com os dados do casal (Firebase): o que um celular aprende, o outro já recebe */
+function learnEntry(it, buy, by){
   const sh = shapeOf(it.text);
-  lsSet('notifLearn', [{shape: sh, title: titleShape(it.text), words: wordsOf(sh), app: it.app || '', buy, by, at: Date.now()},
-    ...notifLearned().filter(L => !(L.shape === sh && (L.app || '') === (it.app || '')))].slice(0, 200));
+  return {[learnKey(it.app, sh)]: {shape: sh, title: titleShape(it.text), words: wordsOf(sh), app: it.app || '', buy, by, who: cfg.me || '', at: Date.now()}};
+}
+const learnNotif = (it, buy, by) => dispatch('learn', learnEntry(it, buy, by));
+function learnMigrate(){                       // versão anterior guardava só neste celular: manda para o compartilhado
+  const old = lsGet('notifLearn'); if (!old.length || !D()) return;
+  dispatch('learn', Object.fromEntries(old.map(L => [learnKey(L.app, L.shape), {...L, who: cfg.me || ''}])));
+  localStorage.removeItem('notifLearn');
 }
 const doubtful = (it, p) => !it.kept && p.amount && !p.sure && !p.promo && !p.bill && !p.partner && p.dir !== 'in';
 const aiAsked = new Set();
 const awaitingAI = (it, p) => !!localStorage.getItem('geminiKey') && doubtful(it, p) && !learnedOf(it) && !aiAsked.has(it.id);
 async function aiTriage(bg){
-  if (!isAndroidApp || !cfg || cfg.demo || !localStorage.getItem('geminiKey')) return 0;
+  if (!isAndroidApp || !cfg || cfg.demo || !D()) return 0;
+  learnMigrate();
+  if (!localStorage.getItem('geminiKey')) return 0;
   const list = notifPending().map(it => ({it, p: parseNotif(it.text, it.app)})).filter(x => awaitingAI(x.it, x.p)).slice(0, 10);
   if (!list.length) return 0;
   list.forEach(x => aiAsked.add(x.it.id));
@@ -1300,12 +1311,13 @@ async function aiTriage(bg){
       'Responda SÓ um JSON: [{"n":1,"compra":true}, ...] com todas as notificações.');
   }catch(e){ list.forEach(x => aiAsked.delete(x.it.id)); console.warn('IA notificação:', e.message); return 0; }
   let arr = []; try{ arr = JSON.parse((out.match(/\[[\s\S]*\]/) || ['[]'])[0]); }catch(e){}
-  const no = [];
+  const no = [], learned = {};
   for (const r of arr){
     const x = list[(+r.n || 0) - 1]; if (!x || typeof r.compra !== 'boolean') continue;
-    learnNotif(x.it, r.compra, 'ia');
+    Object.assign(learned, learnEntry(x.it, r.compra, 'ia'));
     if (!r.compra) no.push(x.it);
   }
+  if (Object.keys(learned).length) dispatch('learn', learned);
   if (no.length){
     keepIgnored(no.map(it => ({...it, reason: 'ia'}))); no.forEach(it => removeNotif(it.id));
     if (!bg) toast(`🤖 A IA viu que não é compra${no.length > 1 ? ` (${no.length})` : ''}`, {label: 'Ver', fn: () => { tab = 'extrato'; extrMode = 'inbox'; render(); }});
@@ -1411,8 +1423,8 @@ async function runBackground(){
   try{
     if (cfg && !cfg.demo){
       await sync();                         // pega a versão mais nova (estabelecimentos, cartões...)
-      const a = autoProcess(true), b = await aiThenAuto(true);
-      if (a || b) await waitSynced();
+      autoProcess(true); await aiThenAuto(true);
+      await waitSynced();
     }
   }catch(e){ console.error(e); }
   done();
@@ -2901,7 +2913,8 @@ const FIREBASE_CONFIG = {
 };
 const GOOGLE_WEB_CLIENT_ID = '610010224382-u6eb0lhs8713bivv6j9gtl6t8lkk87gu.apps.googleusercontent.com';   // login nativo no app Android
 const FB_LISTS = ['incomes', 'categories', 'cards', 'fixed', 'tx', 'settlements', 'savings', 'extras', 'moves', 'voided'];
-const FB_COLS = [...FB_LISTS, 'merchants'];
+const FB_MAPS = ['merchants', 'learn'];   // um documento por chave (estabelecimentos; modelos de notificação aprendidos)
+const FB_COLS = [...FB_LISTS, ...FB_MAPS];
 function isFire(){ return !!cfg && !cfg.demo; }
 let fb = null, fbAuth = null, fbDb = null, fbUnsub = [], fbRaw = {}, fbOrd = {}, fbMetaS = {}, fbLoaded = false, fbNeedLogin = false, fbLoginMsg = '';
 let fbReadyRes; const fbReady = new Promise(r => fbReadyRes = r);
@@ -2971,7 +2984,7 @@ function fbAssemble(){
       .sort((x, y) => (x._o ?? 0) - (y._o ?? 0) || String(x.id).localeCompare(String(y.id)))
       .map(({_o, ...x}) => { ord[String(x.id)] = _o ?? 0; return x; });
   }
-  d.merchants = {}; for (const [k, m] of Object.entries(fbRaw.merchants || {})) d.merchants[k] = m;
+  for (const col of FB_MAPS){ d[col] = {}; for (const [k, m] of Object.entries(fbRaw[col] || {})) d[col][k] = m; }
   return d;
 }
 let fbApplyQ = false;
@@ -3006,9 +3019,11 @@ function fbWrite(before, after){
     });
     for (const id of old.keys()) if (!now.has(id)){ ops.push([fb.doc(fbDb, col, id), null]); delete ord[id]; }
   }
-  const om = before?.merchants || {}, nm = after.merchants || {};
-  for (const [k, m] of Object.entries(nm)) if (k && !k.includes('/') && j(om[k]) !== j(m)) ops.push([fb.doc(fbDb, 'merchants', k), fbClean(m)]);
-  for (const k of Object.keys(om)) if (!(k in nm) && k && !k.includes('/')) ops.push([fb.doc(fbDb, 'merchants', k), null]);
+  for (const col of FB_MAPS){
+    const om = before?.[col] || {}, nm = after[col] || {};
+    for (const [k, m] of Object.entries(nm)) if (k && !k.includes('/') && j(om[k]) !== j(m)) ops.push([fb.doc(fbDb, col, k), fbClean(m)]);
+    for (const k of Object.keys(om)) if (!(k in nm) && k && !k.includes('/')) ops.push([fb.doc(fbDb, col, k), null]);
+  }
   const commits = [];
   for (let i = 0; i < ops.length; i += 450){
     const b = fb.writeBatch(fbDb);
