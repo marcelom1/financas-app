@@ -139,7 +139,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.21-1';
+const APP_VERSION = '2026.12.21-2';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -792,10 +792,11 @@ function saveTx(id){
   }
   const m = val('method'), isCard = m.startsWith('card:'), old = id ? D().tx.find(x => x.id === id) : window._txExtra || {};
   const payer = val('payer'), paidA = payer === 'both' ? parseMoney($('#f_paidA').value) || 0 : undefined, fixedYm = $('#f_fixedYm')?.value;
-  const notifAt = !id && window._notifId ? notifPending().find(x => x.id === window._notifId)?.time : undefined;   // veio de uma notificação
+  const fromNotif = !id && window._notifId ? notifPending().find(x => x.id === window._notifId) : null;   // veio de uma notificação
+  const notifAt = fromNotif?.time, notifApp = fromNotif?.app;
   if (payer === 'both' && !(paidA > 0 && paidA < amount)) return toast(`Informe quanto ${pname('a')} pagou (entre zero e o total)`);
   dispatch('tx', {...old, id: id || uid(), amount, desc: $('#f_desc').value.trim(), category: val('cat'), payer, paidA, split: val('split'),
-    date: $('#f_date').value || today(), method: isCard ? 'Cartão' : m, card: isCard ? m.slice(5) : null, installments: isCard ? Number($('#f_inst').value) : 1, ...(fixedYm && old.fixedId ? {fixedYm} : {}), ...(notifAt ? {notifAt} : {})});
+    date: $('#f_date').value || today(), method: isCard ? 'Cartão' : m, card: isCard ? m.slice(5) : null, installments: isCard ? Number($('#f_inst').value) : 1, ...(fixedYm && old.fixedId ? {fixedYm} : {}), ...(notifAt ? {notifAt, ...(notifApp ? {notifApp} : {})} : {})});
   if (!id && window._notifId){ removeNotif(window._notifId); window._notifId = null; }
   closeSheet();
   const firstYm = parts(D().tx.find(t => t.id === (id || D().tx[D().tx.length - 1].id)) || {date: today(), amount: 0})[0]?.ym || ymOf(today());
@@ -1212,7 +1213,17 @@ const autoLog = () => lsGet('autoLaunched');
 /* O banco às vezes avisa a mesma compra duas vezes (ex.: "Supermercados Koch" às 19:41 e "Supermercados Koch Gaspar Bra"
    às 19:46). Se a compra já virou lançamento a partir de outra notificação (automático ou tocando em Lançar), a repetida
    vai sozinha para "Ignoradas" (dá para recuperar): mesmo valor, até 30 min de diferença e mesmo estabelecimento. */
+/* Também acontece de dois apps avisarem a mesma compra (o banco e a carteira do celular, ex.: C6 "Compra no crédito
+   aprovada ... em HELOAR COSMETICOS" e "Cartão C6 Standard Mastercard · HELOAR COSMETICOS R$ 56,00"), às vezes com
+   quase 1 hora de diferença. De apps diferentes, com o nome do estabelecimento nas duas, vale até 3 horas.
+   Se as duas ainda estão pendentes, fica a mais completa (a do banco, com final do cartão/data) e a outra vai para Ignoradas. */
 const notifTimeOf = t => t.notifAt || autoLog().find(x => x.txId === t.id)?.notif?.time || 0;
+const notifAppOf = t => t.notifApp || autoLog().find(x => x.txId === t.id)?.notif?.app || '';
+function sameBuy(t1, app1, shop1, t2, app2, shop2){
+  const dt = Math.abs(t1 - t2);
+  if (dt <= 30 * 60e3) return sameShop(shop1, shop2);
+  return dt <= 3 * 3600e3 && !!app1 && !!app2 && app1 !== app2 && !!merchantKey(shop1) && !!merchantKey(shop2) && sameShop(shop1, shop2);
+}
 function sameShop(a, b){
   const x = merchantKey(a), y = merchantKey(b);
   if (!x || !y) return true;                                     // uma delas veio sem nome: vale o valor e o horário
@@ -1221,11 +1232,25 @@ function sameShop(a, b){
 }
 function repeatedOf(it, p){
   if (!p.amount || p.dir === 'in' || p.partner) return null;
-  return D().tx.find(t => t.amount === p.amount && notifTimeOf(t) && Math.abs(notifTimeOf(t) - it.time) <= 30 * 60e3 && sameShop(t.desc, p.desc || p.party));
+  return D().tx.find(t => t.amount === p.amount && notifTimeOf(t) && sameBuy(notifTimeOf(t), notifAppOf(t), t.desc, it.time, it.app, p.desc || p.party));
+}
+const notifScore = it => (/final\s*(de\s*)?\d{4}/i.test(it.text) ? 2 : 0) + (/\b\d{2}\/\d{2}\b/.test(it.text) ? 1 : 0);
+/* pendentes que são a mesma compra: devolve as que sobram (a mais completa fica) */
+function twinPending(){
+  const all = notifPending().filter(it => !it.kept).map(it => ({it, p: parseNotif(it.text, it.app)}))
+    .filter(x => x.p.amount && x.p.dir !== 'in' && !x.p.partner && !x.p.bill && !x.p.promo)
+    .sort((a, b) => notifScore(b.it) - notifScore(a.it) || a.it.time - b.it.time);
+  const keep = [], out = [];
+  for (const x of all){
+    const k = keep.find(y => y.p.amount === x.p.amount && sameBuy(y.it.time, y.it.app, y.p.desc || y.p.party, x.it.time, x.it.app, x.p.desc || x.p.party));
+    if (k) out.push({it: x.it, t: {desc: k.p.desc || k.p.party || ''}}); else keep.push(x);
+  }
+  return out;
 }
 function repeatedNotifs(bg){
   if (!isAndroidApp || !cfg || !D()) return 0;
-  const reps = notifPending().filter(it => !it.kept).map(it => ({it, t: repeatedOf(it, parseNotif(it.text, it.app))})).filter(x => x.t);
+  let reps = notifPending().filter(it => !it.kept).map(it => ({it, t: repeatedOf(it, parseNotif(it.text, it.app))})).filter(x => x.t);
+  reps = [...reps, ...twinPending().filter(x => !reps.some(r => r.it.id === x.it.id))];
   if (!reps.length) return 0;
   keepIgnored(reps.map(x => ({...x.it, reason: 'dup', dupOf: x.t.desc || ''}))); reps.forEach(x => removeNotif(x.it.id));
   if (!bg) toast(`🔁 Aviso repetido de compra já lançada ignorado${reps.length > 1 ? ` (${reps.length})` : ''}`, {label: 'Ver', fn: () => { tab = 'extrato'; extrMode = 'inbox'; render(); }});
@@ -1265,7 +1290,7 @@ function autoProcess(bg){
     if (fm && fm.strong && Math.abs(fm.f.amount - p.amount) <= fm.f.amount * 0.3){      // conta fixa reconhecida pelo nome: marca como paga
       if (findDup(p.amount, date) || !Android.claimPending(it.id)) continue;
       const t = {id: uid(), amount: p.amount, desc: fm.f.desc, category: fm.f.category, payer: p.payer || fm.f.payer || cfg.me || 'a', split: fm.f.split, date,
-        method: p.card ? 'Cartão' : (p.method || 'Pix'), card: p.card || null, installments: 1, fixedId: fm.f.id, fixedYm: fm.ym, auto: true, notifAt: it.time};
+        method: p.card ? 'Cartão' : (p.method || 'Pix'), card: p.card || null, installments: 1, fixedId: fm.f.id, fixedYm: fm.ym, auto: true, notifAt: it.time, notifApp: it.app || ''};
       dispatch('tx', t); n++;
       log.unshift({txId: t.id, desc: t.desc, amount: t.amount, cat: t.category, at: Date.now(), notif: it});
       if (bg && typeof Android.notifyAuto === 'function') Android.notifyAuto(`✓ Conta paga: ${t.desc} ${brl(t.amount)}`, 'toque para conferir');
@@ -1278,7 +1303,7 @@ function autoProcess(bg){
     if (!Android.claimPending(it.id)) continue;          // outro processo já pegou esta compra
     const last = D().tx.filter(t => merchantKey(t.desc) === key).sort((x, y) => y.date.localeCompare(x.date))[0];
     const t = {id: uid(), amount: p.amount, desc: p.desc, category: m.category, payer: p.payer || cfg.me || 'a', split: defaultSplit(p.desc, m.category), date,
-      method: p.card ? 'Cartão' : (p.method || 'Pix'), card: p.card || null, installments: p.card ? (p.installments || 1) : 1, auto: true, notifAt: it.time};
+      method: p.card ? 'Cartão' : (p.method || 'Pix'), card: p.card || null, installments: p.card ? (p.installments || 1) : 1, auto: true, notifAt: it.time, notifApp: it.app || ''};
     dispatch('tx', t); n++;
     log.unshift({txId: t.id, desc: t.desc, amount: t.amount, cat: t.category, at: Date.now(), notif: it});
     if (bg && typeof Android.notifyAuto === 'function') Android.notifyAuto(`✓ Lançado: ${t.desc} ${brl(t.amount)}`, `${catOf(t.category).name.replace(/&amp;/g, '&')} · toque para conferir`);
