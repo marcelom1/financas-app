@@ -139,7 +139,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.21-2';
+const APP_VERSION = '2026.12.21-3';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -2526,8 +2526,8 @@ function parseNotif(raw, appName){
   // aviso de fatura (fechou, vence, débito agendado, fatura paga): não é compra; as compras já entram uma a uma
   out.bill = /fatura\b[^.]{0,60}\b(fechou|fechad[ao]|vence|vencimento|dispon[ií]vel|d[eé]bito agendado|agendad[ao]|foi paga|paga com sucesso|em aberto|est[aá] aberta|fecha (hoje|amanh[aã]))|(pagamento|pagou|pague) (da|de|sua) fatura|fatura (do cart[aã]o )?(de [a-zç]+ )?(j[aá] )?est[aá] dispon[ií]vel/i.test(text);
   // propaganda do banco (ofertas, cartão novo, empréstimo, cashback...): não tem compra nenhuma
-  const moved = /compra (aprovada|de r\$|realizada|no (cr[eé]dito|d[eé]bito))|aprovad[ao] (em|no|na|para)|voc[eê] (pagou|enviou|recebeu|transferiu|comprou|gastou)|pagamento (realizado|efetuado|aprovado|confirmado|recebido)|pix (enviado|recebido|realizado|agendado)|transfer[eê]ncia (enviada|recebida|realizada)|d[eé]bito (realizado|efetuado|em conta)|saque|compra parcelada/i.test(text);
-  out.promo = !moved && /pe[cç]a (o|j[aá]) (seu|sua)|\b\d+\s?% (off|de desconto|de cashback)|r\$ ?[\d.,]+ off|\boff\b na|anuidade gr[aá]tis|cashback|cupo[mn]|promo[cç][aã]o|oferta|aproveite|n[aã]o perca|frete gr[aá]tis|black friday|pr[eé]-aprovad|empr[eé]stimo|simule|limite (dispon[ií]vel )?(aumentou|maior|extra)|convide|indique|sorteio|concorra|conhe[cç]a|baixe o app|saiba mais|confira|novidade|vejo grandes compras|a partir de r\$|menor taxa|custos? ocultos?|sem custo|bitcoin|ethereum|cripto|volte a (comprar|usar|pedir|investir)|invista|investir (a partir|com|em)|rend(a|er|e) mais|seu (novo )?cart[aã]o (chegou|est[aá] (pronto|esperando))|ative (j[aá] )?(seu|sua|o|a)/i.test(text);
+  const moved = /compra (aprovada|de r\$|realizada|no (cr[eé]dito|d[eé]bito))|aprovad[ao] (em|no|na|para)|voc[eê] (pagou|enviou|recebeu|transferiu|comprou|gastou)|pagamento (realizado|efetuado|aprovado|confirmado|recebido)|pix (enviado|recebido|realizado|agendado)|transfer[eê]ncia (enviada|recebida|realizada)|d[eé]bito (realizado|efetuado|em conta)|saque (realizado|efetuado|de r\$)|voc[eê] sacou|compra parcelada/i.test(text);
+  out.promo = !moved && /pe[cç]a (o|j[aá]) (seu|sua)|\b\d+\s?% (off|de desconto|de cashback)|r\$ ?[\d.,]+ off|\boff\b na|anuidade gr[aá]tis|cashback|cupo[mn]|promo[cç][aã]o|oferta|aproveite|n[aã]o perca|frete gr[aá]tis|black friday|pr[eé]-aprovad|empr[eé]stimo|simule|limite (dispon[ií]vel )?(aumentou|maior|extra)|convide|indique|sorteio|concorra|conhe[cç]a|baixe o app|saiba mais|confira|novidade|vejo grandes compras|a partir de r\$|menor taxa|custos? ocultos?|sem custo|bitcoin|ethereum|cripto|volte a (comprar|usar|pedir|investir)|invista|investir (a partir|com|em)|rend(a|er|e) mais|seu (novo )?cart[aã]o (chegou|est[aá] (pronto|esperando))|ative (j[aá] )?(seu|sua|o|a)|cheque especial|novo limite|conquistou|suj(eito|\.)? ?(a )?an[aá]lise|para usar (se|quando) precisar|alterar (seu |o )?limite|dispon[ií]vel para (saque|pix|usar|voc[eê])/i.test(text);
   out.self = !out.partner && !card && ((meFirst.length >= 3 && partyFirst === meFirst) ||
     /entre (suas|minhas) contas|para (voc[eê]|sua conta|si) mesm[oa]|mesma titularidade|guardou (na|no|em)|(na|para a|pra) (sua )?(caixinha|cofrinho)|aplica[cç][aã]o (realizada|feita)|investiu/i.test(text));
   if (out.dir === 'in' && !out.partner) out._warn = 'Parece um dinheiro <b>recebido</b>, não um gasto. Confira antes de salvar.';
