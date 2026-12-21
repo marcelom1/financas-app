@@ -139,7 +139,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.21-5';
+const APP_VERSION = '2026.12.21-6';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -261,7 +261,7 @@ function applyOp(d, op){
     case 'extra': up('extras', p); break;
     case 'delExtra': del('extras', p.id); break;
     case 'settings': d.settings = {...d.settings, ...p}; break;
-    case 'learn': d.learn = {...(d.learn || {})}; for (const [k, v] of Object.entries(p)) d.learn[k] = v; break;   // modelos de notificação (compra ou não)
+    case 'learn': d.learn = {...(d.learn || {})}; for (const [k, v] of Object.entries(p)) if (v) d.learn[k] = v; else delete d.learn[k]; break;   // modelos de notificação (compra ou não)
     case 'merchantAuto': if ((d.merchants || {})[p.key]) d.merchants = {...d.merchants, [p.key]: {...d.merchants[p.key], auto: p.auto}}; break;
     case 'delMerchant': d.merchants = {...(d.merchants || {})}; delete d.merchants[p.key]; break;
     case 'merchantsAuto':                                  // vários de uma vez: fixa a categoria atual e liga/desliga o automático
@@ -546,6 +546,25 @@ function goAjustes(k, el){ ajOpen.add(k); tab = 'ajustes'; closeSheet(); render(
 function grp(k, title, sub, body, warn){
   return `<details class="card aj" id="aj_${k}" ${ajOpen.has(k) || warn ? 'open' : ''}><summary onclick="ajTog('${k}',!this.parentNode.open)"><div><b>${title}</b>${warn ? ' <span class="bad">●</span>' : ''}<div class="small mute">${sub}</div></div></summary>${body}</details>`;
 }
+/* Ajustes: modelos de notificação aprendidos (IA ou correção de vocês), compartilhados entre os dois celulares */
+function learnSummary(){
+  const L = Object.values(D().learn || {}), no = L.filter(x => !x.buy).length;
+  return L.length ? `${L.length} modelo(s) · ${no} não é compra · ${L.length - no} é compra` : 'nada ainda';
+}
+const learnShow = sh => esc(String(sh || '').replace(/r\$\s*(#\s*)+/g, 'R$ … ').replace(/#/g, '…').replace(/\s*\n\s*/g, ' · ').replace(/^./, c => c.toUpperCase()));
+function vLearnCard(){
+  const L = Object.entries(D().learn || {}).sort(([, a], [, b]) => (b.at || 0) - (a.at || 0));
+  const row = ([k, x]) => `<div class="row" style="align-items:flex-start"><div style="min-width:0;flex:1">
+      <div style="word-break:break-word">${x.view ? esc(x.view).replace(/\n/g, ' · ') : learnShow(x.shape)}</div>
+      <div class="small mute">${esc(x.app || '?')} · ${x.by === 'ia' ? '🤖 IA' : '✋ corrigido'}${x.who && D().people?.[x.who] ? ' · ' + esc(pname(x.who)) : ''}${x.at ? ' · ' + new Date(x.at).toLocaleDateString('pt-BR', {day: '2-digit', month: '2-digit'}) : ''}</div></div>
+    <span style="display:flex;flex-direction:column;gap:4px;margin-left:8px"><button class="ghost sm" style="font-size:11px;padding:4px 6px" onclick="learnFlip('${esc(k)}')">${x.buy ? 'Não é compra' : 'É compra'}</button><button class="ghost sm" style="font-size:11px;padding:4px 6px" onclick="learnDel('${esc(k)}')">Esquecer</button></span></div>`;
+  const sec = (t, list) => list.length ? `<h3 class="sub" style="margin-top:10px">${t} (${list.length})</h3>${list.map(row).join('')}` : '';
+  return `<div class="grp"><div class="small mute">Quando chega uma notificação em dúvida, a IA diz se é compra e o app guarda o "modelo" da mensagem (sem os valores). As próximas parecidas são decididas sozinhas, nos dois celulares. Toque para trocar ou esquecer um modelo.</div>
+    ${L.length ? sec('🚫 Não é compra (vai para Ignoradas)', L.filter(([, x]) => !x.buy)) + sec('🛒 É compra (aparece para lançar)', L.filter(([, x]) => x.buy))
+      : `<div class="empty">Nada aprendido ainda.${localStorage.getItem('geminiKey') ? '' : ' Cadastre a chave do Gemini em 🤖 IA para começar.'}</div>`}</div>`;
+}
+function learnFlip(k){ const x = D().learn?.[k]; if (x) dispatch('learn', {[k]: {...x, buy: !x.buy, by: 'você', who: cfg.me || '', at: Date.now()}}); }
+async function learnDel(k){ if (await ask('Esquecer este modelo? Na próxima mensagem parecida a IA é consultada de novo.', {ok: 'Esquecer'})) dispatch('learn', {[k]: null}); }
 function vAjustes(){
   const d = D(), ym = ymOf(today());
   const inc = d.incomes.slice().sort((x, y) => y.from.localeCompare(x.from));
@@ -590,6 +609,7 @@ function vAjustes(){
     <input type="password" autocomplete="off" placeholder="AIza..." value="${esc(localStorage.getItem('geminiKey') || '')}" onchange="this.value.trim()?localStorage.setItem('geminiKey',this.value.trim()):localStorage.removeItem('geminiKey');toast(this.value.trim()?'Chave salva neste aparelho':'Chave removida')">
     <div class="small mute" style="margin-top:6px">Crie em <b>aistudio.google.com</b> → "Get API key". Fica salva só neste celular. No plano grátis o Google pode usar o conteúdo enviado para melhorar os serviços dele.</div>
     <div class="actions"><button class="ghost sm" onclick="openAI()">Organizar prints</button><button class="ghost sm" onclick="openAnalysis()">Perguntar para a IA</button></div></div>`)
+  + grp('learn', '🧠 O que o app aprendeu das notificações', learnSummary(), vLearnCard())
   + grp('look', '🎨 Aparência e 🔒 segurança', `tema ${({dark: 'escuro', light: 'claro', auto: 'do celular'})[th]} · bloqueio ${lockCfg().mode === 'off' ? 'desligado' : 'ligado'}`, `<div class="grp"><h3 class="sub">Aparência</h3>
     <div class="seg">${[['dark','🌙 Escuro'],['light','☀️ Claro'],['auto','📱 Do celular']].map(([v, l]) => `<button class="chip ${th === v ? 'on' : ''}" onclick="setTheme('${v}')">${l}</button>`).join('')}</div></div>` + vSecurityCard().replace(/^<div class="card">/, '<div class="grp">'))
   + grp('dados', '💾 Dados e conexão', `versão ${APP_VERSION}`, `<div class="grp"><h3 class="sub">Conexão</h3>
@@ -1284,7 +1304,7 @@ const learnKey = (app, sh) => { let h = 5381; for (const c of (app || '') + '|' 
 /* guardado junto com os dados do casal (Firebase): o que um celular aprende, o outro já recebe */
 function learnEntry(it, buy, by){
   const sh = shapeOf(it.text);
-  return {[learnKey(it.app, sh)]: {shape: sh, title: titleShape(it.text), words: wordsOf(sh), app: it.app || '', buy, by, who: cfg.me || '', at: Date.now()}};
+  return {[learnKey(it.app, sh)]: {shape: sh, view: String(it.text || '').replace(/(?<![A-Za-zÀ-ú])\d[\d.,:\/]*/g, '…').slice(0, 300), title: titleShape(it.text), words: wordsOf(sh), app: it.app || '', buy, by, who: cfg.me || '', at: Date.now()}};
 }
 const learnNotif = (it, buy, by) => dispatch('learn', learnEntry(it, buy, by));
 function learnMigrate(){                       // versão anterior guardava só neste celular: manda para o compartilhado
