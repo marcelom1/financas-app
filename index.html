@@ -139,7 +139,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.21-6';
+const APP_VERSION = '2026.12.27-1';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1529,7 +1529,47 @@ function readImport(name, text, opts = {}){
   const ok = items.filter(x => x.status !== 'skip');
   if (opts.single && ai && items.length === 1 && ok.length === 1) return impToForm(ok[0]);   // 1 foto, 1 compra: abre o lançamento completo
   openImportSheet();
+  impAI();
 }
+/* Fatura (CSV ou PDF): o que as regras não souberam classificar (ficou em "Outros") vai para a IA, um estabelecimento por vez
+   na mesma pergunta. A sugestão aparece com 🤖 para conferir. Depois de importar, o lançamento guarda a categoria e da
+   próxima vez o mesmo estabelecimento já vem certo pelas regras ("usado da última vez"), sem IA, nos dois celulares. */
+const impNeedsAI = x => x.status !== 'skip' && !x.edited && !x.aiCat;
+async function impAI(){
+  const I = window._imp; if (!I || I.ai || !localStorage.getItem('geminiKey')) return;
+  const todo = I.items.filter(x => impNeedsAI(x) && I.cats[x.i] === 'outros');
+  const descs = [...new Map(todo.map(x => [merchantKey(x.descRaw), x.descRaw])).values()].slice(0, 120);
+  if (!descs.length) return;
+  I.aiBusy = descs.length; impAIMsg();
+  const cats = tops().filter(c => c.id !== 'outros').flatMap(c => [c.name, ...subsOf(c.id).map(sc => `${c.name} › ${sc.name}`)]);
+  let out = '';
+  try{
+    out = await geminiCall([{role: 'user', parts: [{text: descs.map((d, i) => `${i + 1}. ${d}`).join('\n')}]}],
+      'Você classifica compras de uma fatura de cartão de crédito brasileira. Cada linha é o nome do estabelecimento como aparece na fatura ' +
+      '(pode vir abreviado, com cidade ou com prefixos de maquininha como "PAG*", "MP*", "EC *", "IFD*"). Para cada uma, escolha a categoria mais ' +
+      `provável EXATAMENTE desta lista: ${cats.join('; ')}. Se não der para saber, use "Outros". ` +
+      'Responda SÓ um JSON: [{"n":1,"categoria":"..."}, ...] com todas as linhas.');
+  }catch(e){ I.aiBusy = 0; I.aiErr = e.message; return impAIMsg(true); }
+  if (window._imp !== I) return;                                    // fechou ou abriu outra fatura
+  let arr = []; try{ arr = JSON.parse((out.match(/\[[\s\S]*\]/) || ['[]'])[0]); }catch(e){}
+  const byKey = {};
+  for (const r of arr){ const d = descs[(+r.n || 0) - 1], id = d && catByName(r.categoria); if (id && id !== 'outros') byKey[merchantKey(d)] = id; }
+  let n = 0;
+  for (const x of I.items){
+    const id = byKey[merchantKey(x.descRaw)];
+    if (id && impNeedsAI(x) && I.cats[x.i] === 'outros'){ I.cats[x.i] = id; x.aiCat = true; n++; }
+  }
+  I.aiBusy = 0; I.aiDone = n; impAIMsg(true);
+}
+function impAIMsg(redraw){
+  const I = window._imp; if (!I || !$('#impGo')) return;                   // a tela de importação não está aberta
+  if (redraw) return backImp();
+  const b = $('#impAI'); if (b){ b.innerHTML = impAINote(); b.style.display = ''; }
+}
+const impAINote = () => { const I = window._imp;
+  return I.aiBusy ? `🤖 A IA está classificando ${I.aiBusy} estabelecimento(s) que ficaram em "Outros"…`
+    : I.aiErr ? `<span class="bad">🤖 A IA não conseguiu classificar: ${esc(I.aiErr)}</span>`
+    : I.aiDone != null ? `🤖 A IA sugeriu a categoria de ${I.aiDone} compra(s) (marcadas com 🤖). Confira antes de importar.` : ''; };
 /* o que vai ser gravado para uma linha (o que a IA leu + o que você mudou) */
 function impEff(x){
   const I = window._imp;
@@ -1608,12 +1648,13 @@ function openImportSheet(){
       <div style="flex:1;min-width:0" ${x.status !== 'skip' ? `onclick="if(event.target.tagName!=='SELECT')editImpRow(${x.i})"` : ''}><div>${esc(x.desc)}${x.n > 1 ? ` <span class="small mute">${x.edited ? x.n + 'x' : x.k + '/' + x.n}</span>` : ''}${x.status !== 'skip' ? ' <span class="small" style="color:var(--pri)">✏️</span>' : ''}</div>
         <div class="small mute">${fmtDate(x.date)}${x.fin ? ' · •' + esc(x.fin) : ''}${x.why ? ' · ' + x.why : ''}</div>
         ${x.status !== 'skip' ? (() => { const e = impEff(x), c = e.card && D().cards.find(k => k.id === e.card); return `<div class="small mute">${esc(pname(e.payer))} pagou · ${c ? '💳 ' + esc(c.name) : esc(e.method)} · ${esc(splitLabel(e.split))}</div>`; })() : ''}
-        ${x.status !== 'skip' ? `<select style="padding:5px 8px;font-size:13px;margin-top:4px" onchange="window._imp.cats[${x.i}]=this.value">${catOpts(I.cats[x.i])}</select>` : ''}</div>
+        ${x.status !== 'skip' ? `<select style="padding:5px 8px;font-size:13px;margin-top:4px" onchange="window._imp.cats[${x.i}]=this.value;window._imp.items.find(y=>y.i===${x.i}).aiCat=false;this.nextElementSibling&&this.nextElementSibling.remove()">${catOpts(I.cats[x.i])}</select>${x.aiCat ? '<div class="small" style="color:var(--pri);margin-top:2px">🤖 sugerido pela IA</div>' : ''}` : ''}</div>
       <b class="${x.amt < 0 ? 'ok' : ''}" style="white-space:nowrap">${brl(x.total ?? x.amt)}</b></div>`;
   openSheet(`<h3>${I.ai ? '🤖 Conferir e importar' : '📄 Importar fatura'}</h3>
     <div class="small mute">${esc(I.name || 'arquivo')} · ${items.length} linha(s)</div>
     ${I.ai ? `<div class="note" style="margin-top:8px">🤖 Organizado pela IA. Confira valores e categorias antes de importar.</div><input id="imp_ym" type="hidden" value="${I.ym}">`
       : `<label>Mês da fatura (mês do vencimento)</label><input id="imp_ym" type="month" value="${I.ym}" onchange="window._imp.ym=this.value">`}
+    <div id="impAI" class="note" style="margin-top:8px;${impAINote() ? '' : 'display:none'}">${impAINote()}</div>
     ${fins.length ? `<label>Cartões</label>${fins.map(f => `<div class="row"><span>Final •${esc(f)}</span><select style="width:auto;padding:6px 8px;font-size:14px" onchange="window._imp.cardMap['${esc(f)}']=this.value">
       ${D().cards.map(c => `<option value="${esc(c.id)}" ${I.cardMap[f] === c.id ? 'selected' : ''}>${esc(c.name)} (${esc(pname(c.owner))})</option>`).join('')}
       <option value="new" ${I.cardMap[f] === 'new' ? 'selected' : ''}>➕ Criar "${/pdf/i.test(I.name || '') ? 'Cartão' : 'C6'} •${esc(f)}" para ${esc(pname(cfg.me || 'a'))}</option><option value="" ${I.cardMap[f] === '' ? 'selected' : ''}>Sem cartão</option></select></div>`).join('')}
