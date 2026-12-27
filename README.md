@@ -10,6 +10,7 @@ Um app de finanças só de vocês dois. O app fica no **GitHub Pages** e os dado
 - **Cartões de crédito** de cada um: compras parceladas vão sozinhas pra fatura certa, de acordo com o dia de fechamento.
 - **Despesas fixas** (aluguel, internet...): aparecem como pendentes todo mês, e é só tocar em "Paguei".
 - **Acerto entre vocês**: mostra quem deve quanto pra quem, com botão pra registrar o Pix do acerto.
+- **Lançar por texto ou voz**: "45 na padaria no Pix"; a IA monta o lançamento e nada é gravado antes de tocar em **Lançar** (precisa da chave do Gemini).
 - **Reservas**: quanto cada um tem guardado, mais a reserva do casal.
 - **Funciona offline**: lançamentos sem internet ficam na fila e sobem quando a conexão voltar.
 - **Tempo real**: o que um lança aparece na hora no celular do outro.

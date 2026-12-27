@@ -41,7 +41,7 @@ import java.net.URLEncoder;
 public class MainActivity extends Activity {
     /** O app carrega as telas do GitHub Pages: atualizações das telas chegam sem reinstalar. */
     static final String BASE = "https://marcelom1.github.io/financas-app/";
-    private static final int PICK_FILE = 1, TAKE_PHOTO = 3, SAVE_FILE = 4;
+    private static final int PICK_FILE = 1, TAKE_PHOTO = 3, SAVE_FILE = 4, VOICE = 5;
     private String pendingSave;    // texto do arquivo esperando o usuário escolher onde salvar
 
     /** Tela aberta no momento (null quando o app está em segundo plano). */
@@ -298,6 +298,11 @@ public class MainActivity extends Activity {
             fileCallback = null;
             return;
         }
+        if (req == VOICE) {
+            java.util.ArrayList<String> said = res == RESULT_OK && data != null ? data.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS) : null;
+            js("window.onVoice && onVoice(" + (said == null || said.isEmpty() ? "null" : JSONObject.quote(said.get(0))) + ")");
+            return;
+        }
         if (req == SAVE_FILE) {
             String text = pendingSave; pendingSave = null;
             boolean ok = false;
@@ -330,6 +335,18 @@ public class MainActivity extends Activity {
     }
 
     void js(String code) { runOnUiThread(() -> web.evaluateJavascript(code, null)); }
+
+    /** Janela de voz do próprio celular (não precisa de permissão de microfone no app). Devolve o texto em onVoice. */
+    void voice() {
+        runOnUiThread(() -> {
+            Intent i = new Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                    .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "pt-BR")
+                    .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Pode falar");
+            try { startActivityForResult(i, VOICE); }
+            catch (Exception e) { js("window.onVoice && onVoice(null, 'Este celular não tem reconhecimento de voz. Use o microfone do teclado')"); }
+        });
+    }
 
     /** "Salvar como" do Android (Downloads, Drive...): o WebView não salva downloads sozinho. */
     void saveFile(String name, String text) {
@@ -484,6 +501,7 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface public void authenticate() { runOnUiThread(MainActivity.this::doAuth); }
         @JavascriptInterface public void setReminders(String json) { Reminders.set(MainActivity.this, json); }
+        @JavascriptInterface public void voice() { MainActivity.this.voice(); }
         @JavascriptInterface public void saveFile(String name, String text) { MainActivity.this.saveFile(name, text); }
         @JavascriptInterface public void googleSignIn(String webClientId) { MainActivity.this.googleSignIn(webClientId); }
         @JavascriptInterface public void installUpdate(String assetUrl, String token) {

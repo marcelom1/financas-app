@@ -139,7 +139,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.27-3';
+const APP_VERSION = '2026.12.27-4';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -750,13 +750,15 @@ function openTx(id, preset){
   const method = t.card ? 'card:' + t.card : t.method;
   window._txExtra = !id && preset?.fixedId ? {fixedId: preset.fixedId, fixedYm: preset.fixedYm} : {};
   const src = preset?._src;
-  window._notifId = !id && preset?._notifId || null; window._dupOk = false;
+  window._notifId = !id && preset?._notifId || null; window._draftId = !id && preset?._draftId || null; window._dupOk = false;
   openSheet(`<h3>${id ? 'Editar lançamento' : 'Novo lançamento'}</h3>
     ${id ? '' : kindSeg('tx')}
+    ${!id && !src && localStorage.getItem('geminiKey') ? quickBox() : ''}
     ${!id && !src ? `<div class="small mute" style="margin:-2px 0 6px">Preencher automático</div><div class="seg" style="margin-bottom:12px"><button type="button" class="chip" onclick="takePhoto()">📸 Foto</button><button type="button" class="chip" onclick="pickPrint()">🖼️ Prints</button><button type="button" class="chip" onclick="pasteNotif()">📋 Colar</button><button type="button" class="chip" onclick="closeSheet();pickImport()">📄 Fatura</button></div>${localStorage.getItem('geminiKey') ? '' : `<div style="text-align:right;margin:-6px 0 8px"><a href="#" onclick="closeSheet();openAI();return false" style="color:var(--pri);font-size:13px">🤖 Vários prints via ChatGPT</a></div>`}` : ''}
     ${!id && !t.fixedId && fixedOpenFor(today()).length ? `<div style="text-align:right;margin:-6px 0 8px"><a href="#" onclick="pickFixed(null, true);return false" style="color:var(--pri);font-size:13px">📌 É pagamento de conta fixa?</a></div>` : ''}
     ${id ? `<div style="text-align:right;margin:0 0 8px"><a href="#" onclick="linkTxFixed('${id}');return false" style="color:var(--pri);font-size:13px">📌 ${t.fixedId ? 'Conta fixa: ' + esc(D().fixed.find(f => f.id === t.fixedId)?.desc || '?') : 'Relacionar a uma conta fixa'}</a></div>` : ''}
-    ${src ? `<div class="note" style="margin:0 0 10px">✨ Preenchido a partir ${src === 'print' ? 'do print' : src === 'foto' ? 'da foto (IA)' : src === 'link' ? 'da automação' : src === 'notif' ? 'da notificação do banco' : 'da notificação'}. Confira e toque em Salvar.</div>` : ''}
+    ${src ? `<div class="note" style="margin:0 0 10px">✨ Preenchido a partir ${src === 'print' ? 'do print' : src === 'foto' ? 'da foto (IA)' : src === 'link' ? 'da automação' : src === 'ia' ? 'do que você disse (IA)' : src === 'notif' ? 'da notificação do banco' : 'da notificação'}. Confira e toque em Salvar.</div>` : ''}
+    ${window._draftId && DRAFTS[window._draftId]?.quick && pendingQuick().length > 1 ? `<div style="text-align:right;margin:-6px 0 8px"><a href="#" onclick="openDrafts();return false" style="color:var(--pri);font-size:13px">‹ Voltar para os outros gastos</a></div>` : ''}
     ${preset?._warn ? `<div class="note" style="margin:0 0 10px;color:var(--bad)">${preset._warn}</div>` : ''}
     ${preset?._raw ? `<details style="margin:0 0 10px"><summary class="small mute" style="cursor:pointer">Ver notificação original</summary><div class="note" style="white-space:pre-wrap;margin-top:6px">${esc(preset._raw)}</div></details>` : ''}
     <input class="money" id="f_amount" inputmode="decimal" placeholder="R$ 0,00" value="${centsToInput(t.amount)}">
@@ -817,10 +819,12 @@ function saveTx(id){
   const fromNotif = !id && window._notifId ? notifPending().find(x => x.id === window._notifId) : null;   // veio de uma notificação
   const notifAt = fromNotif?.time, notifApp = fromNotif?.app;
   if (payer === 'both' && !(paidA > 0 && paidA < amount)) return toast(`Informe quanto ${pname('a')} pagou (entre zero e o total)`);
-  dispatch('tx', {...old, id: id || uid(), amount, desc: $('#f_desc').value.trim(), category: val('cat'), payer, paidA, split: val('split'),
+  const newId = id || uid();
+  dispatch('tx', {...old, id: newId, amount, desc: $('#f_desc').value.trim(), category: val('cat'), payer, paidA, split: val('split'),
     date: $('#f_date').value || today(), method: isCard ? 'Cartão' : m, card: isCard ? m.slice(5) : null, installments: isCard ? Number($('#f_inst').value) : 1, ...(fixedYm && old.fixedId ? {fixedYm} : {}), ...(notifAt ? {notifAt, ...(notifApp ? {notifApp} : {})} : {})});
   if (!id && window._notifId){ removeNotif(window._notifId); window._notifId = null; }
   closeSheet();
+  if (!id && window._draftId){ draftDone(window._draftId, newId); window._draftId = null; }
   const firstYm = parts(D().tx.find(t => t.id === (id || D().tx[D().tx.length - 1].id)) || {date: today(), amount: 0})[0]?.ym || ymOf(today());
   if (!budgetToast(val('cat') || old.category, firstYm)) toast(old.fixedId && !id ? 'Conta marcada como paga' + refNote(fixedYm || old.fixedYm, $('#f_date').value) : 'Lançamento salvo');
 }
@@ -871,7 +875,7 @@ function pickFixed(notifId, fromForm){
   const it = notifId && notifPending().find(x => x.id === notifId), p = it ? {...parseNotif(it.text, it.app)} : null;
   if (p && !p.date) p.date = new Date(it.time).toLocaleDateString('sv-SE');
   const date = p?.date || (fromForm ? $('#f_date')?.value : '') || today(), openX = fixedOpenFor(date), open = openX.map(x => x.f), paid = D().fixed.filter(f => f.active !== false && !open.includes(f));
-  const form = fromForm ? {amount: parseMoney($('#f_amount').value), date: $('#f_date').value || today(), method: val('method'), payer: val('payer'), desc: $('#f_desc').value} : null;
+  const form = fromForm ? {amount: parseMoney($('#f_amount').value), date: $('#f_date').value || today(), method: val('method'), payer: val('payer'), desc: $('#f_desc').value, draftId: window._draftId} : null;
   window._pickCtx = {notifId, p, form};
   openSheet(`<h3>📌 Qual conta fixa?</h3><div class="small mute" style="margin-bottom:8px">${p ? `${brl(p.amount)} · ${esc(p.desc || p.party || it.app)}` : 'O gasto vira o pagamento da conta escolhida.'}</div>
     ${openX.length ? openX.map(({f, ym}) => `<div class="row" onclick="choseFixed('${f.id}')" style="cursor:pointer"><div><div>${catOf(f.category).icon} ${esc(f.desc)}</div><div class="small mute">vence dia ${f.dueDay} · ${brl(f.amount)}${refNote(ym, date)}</div></div><span class="mute">›</span></div>`).join('')
@@ -886,7 +890,7 @@ function choseFixed(fid){
   const m = form?.method || '', isCard = m.startsWith('card:');
   if (form?.desc) learnFixed(fid, merchantKey(form.desc));
   openTx(null, {desc: f.desc, amount: form?.amount || f.amount, category: f.category, split: f.split, payer: form?.payer || f.payer, fixedId: f.id, fixedYm: fixedRefYm(f, form?.date || today()),
-    date: form?.date || today(), method: isCard ? 'Cartão' : m || 'Pix', card: isCard ? m.slice(5) : null});
+    date: form?.date || today(), method: isCard ? 'Cartão' : m || 'Pix', card: isCard ? m.slice(5) : null, _draftId: form?.draftId || undefined});
 }
 /* lançamento já salvo → ligar a uma conta fixa (ou desligar) */
 function linkTxFixed(txId){
@@ -1782,7 +1786,8 @@ async function geminiModels(key){
     return ok.sort((x, y) => (/lite/.test(y) - /lite/.test(x)) || ver(y) - ver(x));
   }catch(e){ return []; }
 }
-/* tools (opcional): {decl: [functionDeclarations], run(name, args) → objeto, onCall(name, args)}. A IA pode pedir dados em até 6 rodadas. */
+/* tools (opcional): {decl: [functionDeclarations], run(name, args) → objeto, onCall(name, args), onStart()}. A IA pode pedir dados em até 6 rodadas.
+   onStart avisa que um modelo começou do zero (o anterior falhou no meio). */
 async function geminiCall(contents, sys, tools){
   const key = localStorage.getItem('geminiKey'); if (!key) throw new Error('configure a chave do Gemini em Ajustes');
   const tried = new Set(), errs = [];
@@ -1802,6 +1807,7 @@ async function geminiCall(contents, sys, tools){
   };
   const tryModel = async m => {
     if (!m || tried.has(m)) return null; tried.add(m);
+    tools?.onStart?.();
     const c = contents.slice(); let {r, j} = await post(m, c);
     for (let round = 1; tools && r.ok && round <= 6; round++){
       const cont = j.candidates?.[0]?.content, calls = (cont?.parts || []).filter(p => p.functionCall);
@@ -2254,7 +2260,7 @@ async function setGoal(){
 /* ================= análise com IA ================= */
 const P1 = 'Pessoa 1', P2 = 'Pessoa 2';
 const AI_SYS_BASE = `Você é um consultor financeiro pessoal de um casal brasileiro (${P1} e ${P2}). Responda em português do Brasil, de forma curta (até 12 linhas), direta e prática, como numa conversa. Use os números do resumo; não invente dados e diga quando faltar informação. Use listas com "-" e **negrito** nos valores importantes. Não recomende produtos financeiros, bancos ou investimentos específicos. Responda só à pergunta mais recente, sem repetir respostas anteriores. Não use tabelas.`;
-const AI_SYS = AI_SYS_BASE + ' Quando precisar de dados que não estão no resumo (um mês antigo, os lançamentos de uma categoria, uma loja), consulte com as funções antes de responder, em vez de supor; peça só o período necessário. Quando perguntarem se dá para comprar ou gastar um valor, use simular_compra e responda com base no resultado, em vez de fazer a conta por conta própria; diga o que foi suposto (de quem é o gasto, parcelas, forma de pagamento).';
+const AI_SYS = AI_SYS_BASE + ' Quando precisar de dados que não estão no resumo (um mês antigo, os lançamentos de uma categoria, uma loja), consulte com as funções antes de responder, em vez de supor; peça só o período necessário. Quando perguntarem se dá para comprar ou gastar um valor, use simular_compra e responda com base no resultado, em vez de fazer a conta por conta própria; diga o que foi suposto (de quem é o gasto, parcelas, forma de pagamento). Quando a pessoa contar um gasto que já fez, use propor_lancamento; isso só prepara o lançamento, então nunca diga que gravou: peça, em uma frase, para conferir e tocar em Lançar.';
 const brlAI = c => brl(c).replace(/\s/g, ' ');
 function finSummary(){
   const ym = ymOf(today()), A = P1, B = P2, months = [5, 4, 3, 2, 1, 0].map(i => addMonths(ym, -i)), d = D();
@@ -2340,6 +2346,21 @@ const AI_TOOLS_DECL = [
    parameters: {type: 'object', properties: {valor: {type: 'number', description: 'valor total em reais'}, parcelas: {type: 'integer', description: 'opcional: número de parcelas (padrão 1)'}, data: {type: 'string', description: 'opcional: dia da compra AAAA-MM-DD (padrão hoje)'},
      de_quem: {type: 'string', enum: ['pessoa_1', 'pessoa_2', 'casal'], description: 'opcional: de quem é o gasto. "casal" para coisas da casa ou dos dois; se não der para saber, omita (vale quem está perguntando)'},
      pagamento: {type: 'string', enum: ['cartao', 'a_vista'], description: 'opcional: padrão a_vista em 1x e cartao quando parcelado'}, categoria: {type: 'string', description: 'opcional: a categoria do app que mais combina com a compra'}}, required: ['valor']}}];
+const _pessoa = ['quem_fala', 'pessoa_1', 'pessoa_2'];
+const AI_TX = {type: 'object', properties: {
+  valor: {type: 'number', description: 'valor total em reais'},
+  descricao: {type: 'string', description: 'loja ou o que foi comprado, curto, como a pessoa disse. Ex.: Padaria'},
+  categoria: {type: 'string', description: 'a categoria do app que mais combina'},
+  categoria_pedida: {type: 'boolean', description: 'true só se a própria pessoa disse em qual categoria colocar'},
+  data: {type: 'string', description: 'AAAA-MM-DD; omita se não foi dito (vale hoje)'},
+  pagamento: {type: 'string', enum: ['pix', 'debito', 'credito', 'dinheiro', 'boleto'], description: 'omita se não foi dito; "cartão" sem dizer débito é credito'},
+  cartao: {type: 'string', description: 'nome do cartão, só se foi dito'},
+  parcelas: {type: 'integer', description: 'número de parcelas, só se foi dito'},
+  quem_pagou: {type: 'string', enum: [..._pessoa, 'os_dois'], description: 'omita se foi quem está falando'},
+  pago_por_pessoa_1: {type: 'number', description: 'só com os_dois: quanto a Pessoa 1 pagou, em reais'},
+  de_quem: {type: 'string', enum: [..._pessoa, 'casal', 'meio_a_meio'], description: 'de quem é o gasto; omita se não foi dito (o app usa o costume)'}}, required: ['valor', 'descricao']};
+AI_TOOLS_DECL.push({name: 'propor_lancamento', description: 'Prepara um gasto que a pessoa contou que fez ("gastei 45 na padaria no Pix"). NÃO grava: aparece um cartão na tela para ela conferir e tocar em Lançar. Chame uma vez para cada gasto. Não use para perguntas, compras que ainda não aconteceram (use simular_compra) nem dinheiro recebido.',
+  parameters: {...AI_TX, properties: {...AI_TX.properties, corrige_anterior: {type: 'boolean', description: 'true se corrige uma proposta anterior que ainda não foi confirmada; a antiga é descartada'}}}});
 const aiNorm = t => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
 const okDate = v => /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(v || ''), okYm = v => /^\d{4}-(0[1-9]|1[0-2])$/.test(v || '');
 function aiPair(x, y, ok, fmt){ if (!ok(x) || !ok(y)) throw new Error('período inválido: use ' + fmt); return x <= y ? [x, y] : [y, x]; }
@@ -2348,10 +2369,14 @@ function aiCats(text){
   const exact = l.filter(c => names(c).includes(q)); return exact.length ? exact : l.filter(c => names(c).some(n => n.includes(q)));
 }
 const aiNoCat = () => ({erro: 'categoria não encontrada', categorias: D().categories.map(c => catLabel(c.id))});
+function aiCents(v){
+  const c = typeof v === 'number' ? Math.round(v * 100) : parseMoney(v);
+  if (!(c > 0) || !Number.isFinite(c)) throw new Error('valor inválido: use o total em reais, maior que zero');
+  return c;
+}
 /* confere e completa o pedido de simular_compra */
 function aiCompra(a){
-  const amount = typeof a.valor === 'number' ? Math.round(a.valor * 100) : parseMoney(a.valor), n = a.parcelas == null ? 1 : Number(a.parcelas), date = a.data || today();
-  if (!(amount > 0) || !Number.isFinite(amount)) throw new Error('valor inválido: use o total em reais, maior que zero');
+  const amount = aiCents(a.valor), n = a.parcelas == null ? 1 : Number(a.parcelas), date = a.data || today();
   if (!Number.isInteger(n) || n < 1 || n > 60) throw new Error('parcelas inválidas: use de 1 a 60');
   if (!okDate(date)) throw new Error('data inválida: use AAAA-MM-DD');
   const who = a.de_quem ? {pessoa_1: 'a', pessoa_2: 'b', casal: 'casal'}[a.de_quem] : cfg?.me || 'a';
@@ -2481,10 +2506,135 @@ function aiCallLabel(name, a){
   }catch(e){ return null; }
   return {recorrentes: 'gastos que se repetem', reservas: 'reservas'}[name] || null;
 }
+/* ================= lançar gasto por texto ou voz =================
+   A IA só entende o que foi dito e monta um rascunho; quem grava é a pessoa, tocando em Lançar. */
+const DRAFTS = {};                  // id → {id, tx, supos, state: 'novo' | 'salvo' | 'fora', quick, txId}; some ao fechar o app
+function makeDraft(a, said, quick){
+  const amount = aiCents(a.valor), me = cfg?.me || 'a', who = v => ({quem_fala: me, pessoa_1: 'a', pessoa_2: 'b'})[v], supos = [];
+  let desc = fromAI(a.descricao || '').trim().slice(0, 80);
+  const at = desc ? String(said || '').toLowerCase().indexOf(desc.toLowerCase()) : -1; if (at >= 0) desc = said.slice(at, at + desc.length);   // do jeito que foi escrito
+  desc = desc.replace(/^./, c => c.toUpperCase());
+  let date = a.data || today(); if (!okDate(date) || new Date(date + 'T12:00').toLocaleDateString('sv-SE') !== date){ date = today(); supos.push('não entendi a data: ficou hoje'); }
+  // categoria: a que vocês já usam para esse lugar vale mais que o palpite da IA, a não ser que a pessoa tenha dito
+  const key = merchantKey(desc), known = key && ((D().merchants || {})[key] || D().tx.some(t => !t.fixedId && merchantKey(t.desc) === key)) ? guessCat(desc) : null;
+  const said1 = a.categoria ? aiCats(a.categoria)[0]?.id : null, category = (a.categoria_pedida && said1) || (known && known !== 'outros' ? known : said1) || guessCat(desc);
+  let payer = me, paidA;
+  if (a.quem_pagou === 'os_dois'){
+    payer = 'both'; const pa = a.pago_por_pessoa_1 != null ? Math.round(Number(a.pago_por_pessoa_1) * 100) : 0;
+    if (pa > 0 && pa < amount) paidA = pa; else { paidA = Math.round(amount / 2); supos.push('metade paga por cada um'); }
+  } else payer = who(a.quem_pagou) || me;
+  const n = Math.min(24, Math.max(1, Math.round(Number(a.parcelas)) || 1)), isCard = a.pagamento === 'credito' || n > 1 || (!!a.cartao && a.pagamento !== 'debito');
+  let method = {pix: 'Pix', debito: 'Débito', dinheiro: 'Dinheiro', boleto: 'Boleto'}[a.pagamento], card = null;
+  if (isCard){
+    method = 'Cartão'; const q = aiNorm(fromAI(a.cartao || '')), all = D().cards, mine = all.filter(c => payer === 'both' || c.owner === payer);
+    const hit = q && (l => l.find(c => aiNorm(c.name) === q) || l.find(c => aiNorm(c.name) && (aiNorm(c.name).includes(q) || q.includes(aiNorm(c.name)))));
+    const c = hit ? hit(mine) || hit(all) : null; card = (c || mine[0])?.id || null;
+    if (c && payer !== 'both' && !a.quem_pagou) payer = c.owner;                                     // o cartão diz quem pagou
+    if (!card) supos.push('nenhum cartão cadastrado para essa pessoa'); else if (!c && (q || mine.length > 1)) supos.push(`cartão: usei ${catCard(card)}`);
+  } else if (!method){ method = 'Pix'; supos.push('pagamento: usei Pix'); }
+  const split = {casal: 'prop', meio_a_meio: 'half'}[a.de_quem] || who(a.de_quem) || defaultSplit(desc, category);
+  const d = {id: uid(), state: 'novo', quick: !!quick, supos, tx: {amount, desc, category, payer, ...(payer === 'both' ? {paidA} : {}), split, date, method, card, installments: isCard ? n : 1}};
+  DRAFTS[d.id] = d; return d;
+}
+const catCard = id => D().cards.find(c => c.id === id)?.name || 'cartão';
+const pendingQuick = () => Object.values(DRAFTS).filter(d => d.quick && d.state === 'novo');
+const redrawDraft = d => { if (d.quick) pendingQuick().length ? openDrafts() : closeSheet(); else drawChat(true); };
+function draftWarns(d){
+  const t = d.tx, w = [], dup = findDup(t.amount, t.date), ps = parts(t), fx = t.fixedId ? null : fixedMatch({amount: t.amount, desc: t.desc}, t.date);
+  if (dup) w.push(`⚠️ <b>Parece que já foi lançado:</b> ${dupText(dup)}`);
+  if (t.date > today()) w.push('⚠️ A data está no futuro');
+  if (!t.fixedId) for (const r of limitNodes(ps[0].ym)) if (inCat(t.category, r.id) && r.spent + ps[0].amount > r.limit) w.push(`🚨 ${esc(catLabel(r.id))}: vai a ${brl(r.spent + ps[0].amount)} de ${brl(r.limit)} em ${monthName(ps[0].ym).split(' ')[0].toLowerCase()}`);
+  if (fx) w.push(`📌 É o pagamento da conta fixa ${esc(fx.f.desc)}? <a href="#" style="color:var(--pri)" onclick="draftFixed('${d.id}','${esc(fx.f.id)}');return false">Sim, marcar como paga</a>`);
+  return {dup, html: w.map(x => `<div class="small" style="margin-top:6px">${x}</div>`).join('')};
+}
+function draftCard(id){
+  const d = DRAFTS[id]; if (!d) return '';
+  const t = d.tx, head = `<div class="row" style="padding:0"><span>${catOf(t.category).icon} <b>${esc(t.desc || catOf(t.category).name)}</b></span><b>${brl(t.amount)}</b></div>`;
+  const box = (body, st = '') => `<div class="draft" data-draft="${id}" style="border:1px solid var(--line);border-radius:12px;padding:12px;margin:8px 0;background:var(--card);color:var(--ink);${st}">${head}${body}</div>`;
+  if (d.state === 'salvo') return box(`<div class="small ok" style="margin-top:4px">✅ Lançado · <a href="#" style="color:var(--pri)" onclick="undoDraft('${id}');return false">Desfazer</a></div>`);
+  if (d.state === 'fora') return box('<div class="small mute" style="margin-top:4px">Descartado</div>', 'opacity:.6');
+  const w = draftWarns(d), dt = t.date === today() ? 'hoje' : t.date === new Date(Date.now() - 864e5).toLocaleDateString('sv-SE') ? 'ontem' : '';
+  return box(`<div class="small mute" style="margin-top:4px">${esc(catLabel(t.category))} · ${dt ? dt + ', ' : ''}${t.date.split('-').reverse().join('/')}</div>
+    <div class="small mute">${t.payer === 'both' ? `${esc(pname('a'))} ${brl(t.paidA)} + ${esc(pname('b'))} ${brl(t.amount - t.paidA)}` : esc(pname(t.payer)) + ' pagou'} · ${t.card ? '💳 ' + esc(catCard(t.card)) : esc(t.method)}${t.installments > 1 ? ` em ${t.installments}x` : ''} · ${splitOpts().find(o => o[0] === t.split)?.[1] || ''}</div>
+    ${t.fixedId ? `<div class="small" style="margin-top:6px">📌 Conta fixa de ${monthName(t.fixedYm).toLowerCase()}</div>` : ''}${d.supos.length ? `<div class="small warn" style="margin-top:6px">Confira: ${esc(d.supos.join('; '))}</div>` : ''}${w.html}
+    <div class="actions" style="margin-top:10px"><button type="button" class="ghost sm" onclick="dropDraft('${id}')">Descartar</button><button type="button" class="ghost sm" onclick="editDraft('${id}')">✏️ Editar</button><button type="button" class="sm" onclick="saveDraft('${id}')">${w.dup ? 'Lançar mesmo assim' : 'Lançar'}</button></div>`);
+}
+function draftDone(id, txId){ const d = DRAFTS[id]; if (!d) return; d.state = 'salvo'; d.txId = txId; redrawDraft(d); }
+function saveDraft(id){
+  const d = DRAFTS[id]; if (!d || d.state !== 'novo') return;                 // toque duplo não grava duas vezes
+  const txId = uid(); d.state = 'salvo'; dispatch('tx', {id: txId, ...d.tx}); draftDone(id, txId);
+  toast(`Lançado: ${d.tx.desc || catOf(d.tx.category).name} ${brl(d.tx.amount)}`, {label: 'Desfazer', fn: () => undoDraft(id)});
+}
+function saveAllDrafts(){
+  const l = pendingQuick(), ok = l.filter(d => !findDup(d.tx.amount, d.tx.date));      // o que parece repetido fica para conferir um a um
+  ok.forEach(d => { d.state = 'salvo'; d.txId = uid(); dispatch('tx', {id: d.txId, ...d.tx}); });
+  pendingQuick().length ? openDrafts() : closeSheet();
+  toast(`${ok.length} gasto(s) lançado(s)${ok.length < l.length ? '; confira os que parecem repetidos' : ''}`, ok.length ? {label: 'Desfazer', fn: () => ok.forEach(d => undoDraft(d.id))} : undefined);
+}
+function undoDraft(id){ const d = DRAFTS[id]; if (!d || d.state !== 'salvo') return; dispatch('delTx', {id: d.txId}); d.state = 'novo'; d.txId = null; redrawDraft(d); }
+function dropDraft(id){ const d = DRAFTS[id]; if (!d || d.state !== 'novo') return; d.state = 'fora'; redrawDraft(d); }
+function editDraft(id){ const d = DRAFTS[id]; if (d?.state === 'novo') openTx(null, {...d.tx, _src: 'ia', _draftId: id}); }
+function draftFixed(id, fid){
+  const d = DRAFTS[id], f = D().fixed.find(x => x.id === fid); if (!d || !f || d.state !== 'novo') return;
+  Object.assign(d.tx, {desc: f.desc, category: f.category, split: f.split, fixedId: f.id, fixedYm: fixedRefYm(f, d.tx.date)}); redrawDraft(d);
+}
+function openDrafts(){
+  const l = pendingQuick(); if (!l.length) return closeSheet();
+  openSheet(`<h3>${l.length > 1 ? `Confira os ${l.length} gastos` : 'Confira o gasto'}</h3><div class="small mute">Nada foi gravado ainda.</div>${l.map(d => draftCard(d.id)).join('')}
+    <div class="actions">${l.length > 1 ? '<button onclick="saveAllDrafts()">Lançar todos</button>' : '<button class="ghost" onclick="closeSheet();openTx()">Falar ou escrever de novo</button>'}</div>`);
+}
+/* caixa "fale ou escreva" no topo do Novo lançamento */
+function quickBox(){
+  return `<div class="small mute" style="margin:-2px 0 6px">Fale ou escreva o gasto</div><div style="display:flex;gap:8px;margin-bottom:12px"><input id="qt" autocomplete="off" enterkeyhint="go" placeholder="ex: 45 na padaria no Pix" style="flex:1;min-width:0" onkeydown="if(event.key==='Enter'){event.preventDefault();quickTx()}">
+    <button type="button" class="ghost" id="qtMic" aria-label="Falar o gasto" onclick="listen(this, t => { if ($('#qt')){ $('#qt').value = t; quickTx(); } })">🎤</button><button type="button" id="qtGo" aria-label="Entender o gasto" onclick="quickTx()">➤</button></div>`;
+}
+const quickSys = () => `Você transforma em lançamentos o que uma pessoa de um casal brasileiro (${P1} e ${P2}) falou ou escreveu sobre gastos que já fez. Hoje é ${new Date().toLocaleDateString('pt-BR', {weekday: 'long'})}, ${today()}. Quem fala é a ${cfg?.me === 'b' ? P2 : P1}. ` +
+  'Responda SÓ com um JSON: uma lista com um objeto para cada gasto, ou [] se não houver gasto feito com valor (pergunta, dinheiro recebido, compra futura). Omita os campos que a pessoa não disse; não invente. O texto pode vir de voz: "quarenta e cinco e noventa" é 45.90.\n' +
+  `Campos (obrigatórios: ${AI_TX.required.join(', ')}): ${JSON.stringify(AI_TX.properties)}\nCategorias do app: ` + toAI(D().categories.map(c => noIds(catLabel(c.id))).join('; '));
+async function quickTx(){
+  const text = ($('#qt')?.value || '').trim(); if (!text) return toast('Escreva ou fale o gasto');
+  const fail = msg => { if (!$('#qtWait')) return; openTx(); if ($('#qt')) $('#qt').value = text; toast(msg); };       // se a pessoa já fechou, não reabre
+  openSheet(`<h3>🤖 Entendendo…</h3><div class="empty" id="qtWait">“${esc(text)}”</div>`);
+  const wait = $('#qtWait');
+  let out; try{ out = await geminiCall([{role: 'user', parts: [{text: toAI(text)}]}], quickSys()); }catch(e){ return wait.isConnected && fail('Não deu certo: ' + e.message); }
+  if (!wait.isConnected || !$('#sheet').classList.contains('open')) return;
+  let l = []; try{ l = JSON.parse((out.match(/\[[\s\S]*\]/) || out.match(/\{[\s\S]*\}/) || ['[]'])[0]); }catch(e){}
+  pendingQuick().forEach(d => d.state = 'fora');                                // sobras de uma vez anterior
+  for (const a of [].concat(l).slice(0, 20)) try{ makeDraft(a || {}, text, true); }catch(e){}
+  if (!pendingQuick().length) return fail('Não achei um gasto com valor. Ex: 45 na padaria no Pix');
+  openDrafts();
+}
+/* voz: no app Android usa a janela de voz do celular; no navegador, o reconhecimento do próprio navegador */
+let _rec = null;
+function listen(btn, done){
+  const got = t => { t = String(t || '').trim(); if (t) done(t); };
+  if (isAndroidApp){
+    if (typeof Android.voice !== 'function') return toast('Para falar, atualize o app Android em Ajustes. Por enquanto, use o microfone do teclado');
+    window.onVoice = (t, err) => { window.onVoice = null; if (err) toast(err); else got(t); };
+    return Android.voice();
+  }
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) return toast('Este navegador não entende voz. Use o microfone do teclado');
+  if (_rec) return _rec.stop();
+  const rec = _rec = new SR(); rec.lang = 'pt-BR'; rec.interimResults = false; rec.maxAlternatives = 1;
+  const end = () => { if (_rec === rec) _rec = null; btn.textContent = '🎤'; };
+  rec.onresult = e => got(e.results[0]?.[0]?.transcript);
+  rec.onerror = e => { if (e.error !== 'aborted') toast(({'not-allowed': 'Permita o uso do microfone para falar', 'service-not-allowed': 'Permita o uso do microfone para falar', 'no-speech': 'Não ouvi nada. Tente de novo', network: 'Sem internet para entender a voz'})[e.error] || 'Não consegui ouvir'); };
+  rec.onend = end; btn.textContent = '🔴';
+  try{ rec.start(); }catch(e){ end(); toast('Não consegui abrir o microfone'); }
+}
+/* propor_lancamento, chamada pela IA no chat: devolve o que ficou na tela, sem gravar */
+function aiPropor(a, slot, said){
+  const d = makeDraft(a, said), t = d.tx, dup = findDup(t.amount, t.date); slot.drafts.push(d.id); if (a.corrige_anterior) slot.fixes = true;
+  return {situacao: 'NÃO gravado: aguardando a pessoa conferir e tocar em Lançar', ...draftForAI(d), ...(d.supos.length ? {suposicoes: d.supos.map(noIds)} : {}), ...(dup ? {aviso: `já existe um lançamento de mesmo valor em ${dup.date}: ${noIds(dup.desc)}`} : {})};
+}
+const draftForAI = d => ({valor: d.tx.amount / 100, descricao: noIds(d.tx.desc), categoria: catLabel(d.tx.category), data: d.tx.date, pagamento: d.tx.card ? 'cartão' : d.tx.method, parcelas: d.tx.installments});
+/* na conversa, a IA precisa saber o que aconteceu com o que ela propôs */
+const draftHist = m => (m.drafts || []).map(id => DRAFTS[id]).filter(Boolean).map(d => `\n[lançamento proposto: ${JSON.stringify(deepAI(draftForAI(d)))}; situação: ${{novo: 'aguardando confirmação', salvo: 'gravado pela pessoa', fora: 'descartado'}[d.state]}]`).join('');
 function drawChat(noScroll){
   const el = $('#aiChat'); if (!el) return;
   el.innerHTML = aiChat.map(m => m.role === 'user' ? `<div class="small" style="margin:10px 0 4px;text-align:right"><span style="background:var(--pri);color:#fff;padding:6px 10px;border-radius:12px;display:inline-block;text-align:left">${esc(fromAI(m.text))}</span></div>`
-    : `<div class="note" style="margin:4px 0 8px">${m.wait ? `🤖 ${esc(fromAI(m.status || 'Pensando…'))}` : m.err ? `<span class="bad">${esc(m.text)}</span>` : mdLite(m.text) + (m.used?.length ? `<div class="small mute" style="margin-top:8px">🔎 A IA consultou: ${esc(fromAI(m.used.join('; ')))}</div>` : '')}</div>`).join('');
+    : `<div class="note" style="margin:4px 0 8px">${m.wait ? `🤖 ${esc(fromAI(m.status || 'Pensando…'))}` : m.err ? `<span class="bad">${esc(m.text)}</span>` : mdLite(m.text) + (m.used?.length ? `<div class="small mute" style="margin-top:8px">🔎 A IA consultou: ${esc(fromAI(m.used.join('; ')))}</div>` : '')}</div>${m.wait ? '' : (m.drafts || []).map(draftCard).join('')}`).join('');
   const busy = aiChat.some(m => m.wait);
   document.querySelectorAll('#aiQs .chip, #aiAsk').forEach(b => { b.disabled = busy; b.style.opacity = busy ? .5 : 1; });
   if (aiChat.length) el.insertAdjacentHTML('beforeend', `<div style="text-align:right"><a href="#" class="small" style="color:var(--pri)" onclick="aiChat=[];drawChat();return false">🗑️ Limpar conversa</a></div>`);
@@ -2498,8 +2648,8 @@ function analysisBody(){
     <h2 style="margin-top:18px">🤖 Perguntar para a IA</h2>
     <div class="chips" id="aiQs" style="flex-wrap:wrap">${AI_QS.map(([l, t], i) => `<button type="button" class="chip" onclick="aiQuick(${i})">${l}</button>`).join('')}</div>
     <div id="aiChat"></div>
-    <textarea id="aiQ" rows="2" placeholder="Pergunte o que quiser. Ex: dá para fazer uma viagem de R$ 4.000 em março?" style="margin-top:8px"></textarea>
-    <div class="actions">${key ? `<button id="aiAsk" onclick="askAI()">Perguntar</button>` : ''}<button class="ghost" onclick="copyAnalysis()">📋 Copiar para ${key ? 'outra IA' : 'o ChatGPT/Gemini'}</button></div>
+    <textarea id="aiQ" rows="2" placeholder="Pergunte ou conte um gasto. Ex: gastei 45 na padaria no Pix" style="margin-top:8px"></textarea>
+    <div class="actions">${key ? `<button type="button" class="ghost" id="aiMic" aria-label="Falar" style="flex:0 0 auto" onclick="listen(this, t => { const q = $('#aiQ'); if (q) q.value = (q.value.trim() + ' ' + t).trim(); })">🎤</button><button id="aiAsk" onclick="askAI()">Perguntar</button>` : ''}<button class="ghost" onclick="copyAnalysis()">📋 Copiar para ${key ? 'outra IA' : 'o ChatGPT/Gemini'}</button></div>
     <div class="small mute" style="margin-top:6px">${key ? 'Vai para o Gemini um resumo (totais, categorias e nomes de lojas) e, se a IA precisar, os lançamentos que ela consultar, que aparecem embaixo da resposta. Sempre sem os nomes de vocês e sem cartões.' : 'Sem chave do Gemini: copie e cole no ChatGPT ou Gemini. Com uma chave (Ajustes → IA) a resposta aparece aqui.'}</div>`;
 }
 function openAnalysis(q, auto){
@@ -2525,17 +2675,28 @@ async function askAI(){
   const q = ($('#aiQ')?.value || '').trim(); if (!q) return toast('Escreva uma pergunta');
   if (aiChat.some(m => m.wait)) return;
   const lastU = aiChat.filter(m => m.role === 'user').pop();
-  if (lastU && lastU.text === toAI(q) && !aiChat[aiChat.length - 1].err){ $('#aiQ').value = ''; return drawChat(); }   // mesma pergunta de novo: não repete
+  if (lastU && lastU.text === toAI(q) && !aiChat[aiChat.length - 1].err && !aiChat[aiChat.length - 1].drafts?.length){ $('#aiQ').value = ''; return drawChat(); }   // mesma pergunta de novo: não repete
   $('#aiQ').value = '';
   aiChat.push({role: 'user', text: toAI(q)}, {role: 'model', wait: true, text: ''}); drawChat();
   const hist = aiChat.filter(m => !m.wait && !m.err);
   const turns = hist.slice(-10); while (turns.length && turns[0].role !== 'user') turns.shift();
-  const contents = turns.map((m, i) => ({role: m.role, parts: [{text: (i === 0 ? 'Resumo das nossas finanças:\n' + finSummary() + '\n\nPergunta: ' : '') + m.text}]}));
+  const contents = turns.map((m, i) => ({role: m.role, parts: [{text: (i === 0 ? 'Resumo das nossas finanças:\n' + finSummary() + '\n\nPergunta: ' : '') + m.text + draftHist(m)}]}));
   const slot = aiChat[aiChat.length - 1];
-  slot.used = [];
-  const onCall = (name, args) => { const l = aiCallLabel(name, args); if (!l) return; if (!slot.used.includes(l)) slot.used.push(l); slot.status = `Consultando ${l}…`; drawChat(true); };
-  try{ slot.text = await geminiCall(contents, AI_SYS, {decl: AI_TOOLS_DECL, run: aiRun, onCall}); slot.wait = false; }
-  catch(e){ slot.wait = false; slot.err = true; slot.text = 'Não deu certo: ' + e.message; }
+  slot.used = []; slot.drafts = []; let kept = [];
+  const onStart = () => { if (slot.drafts.length) kept = slot.drafts; slot.drafts = []; };       // outro modelo recomeçou: não duplica os rascunhos
+  const onCall = (name, args) => {
+    if (name === 'propor_lancamento'){ slot.status = 'Preparando o lançamento…'; return drawChat(true); }
+    const l = aiCallLabel(name, args); if (!l) return; if (!slot.used.includes(l)) slot.used.push(l); slot.status = `Consultando ${l}…`; drawChat(true);
+  };
+  const run = (name, args) => name === 'propor_lancamento' ? deepAI(aiPropor(args, slot, q)) : aiRun(name, args);
+  const older = aiChat.slice(0, -1).flatMap(m => m.drafts || []);
+  try{ slot.text = await geminiCall(contents, AI_SYS, {decl: AI_TOOLS_DECL, run, onCall, onStart}); slot.wait = false; }
+  catch(e){
+    slot.wait = false; if (!slot.drafts.length) slot.drafts = kept;
+    if (slot.drafts.length) slot.text = 'Confira e toque em Lançar.';                              // entendeu o gasto, só não conseguiu comentar
+    else { slot.err = true; slot.text = 'Não deu certo: ' + e.message; }
+  }
+  if (slot.fixes && slot.drafts.length) older.forEach(id => { if (DRAFTS[id]?.state === 'novo') DRAFTS[id].state = 'fora'; });
   drawChat();
 }
 
