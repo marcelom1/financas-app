@@ -139,7 +139,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.27-1';
+const APP_VERSION = '2026.12.27-2';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1782,17 +1782,35 @@ async function geminiModels(key){
     return ok.sort((x, y) => (/lite/.test(y) - /lite/.test(x)) || ver(y) - ver(x));
   }catch(e){ return []; }
 }
-async function geminiCall(contents, sys){
+/* tools (opcional): {decl: [functionDeclarations], run(name, args) → objeto, onCall(name, args)}. A IA pode pedir dados em até 6 rodadas. */
+async function geminiCall(contents, sys, tools){
   const key = localStorage.getItem('geminiKey'); if (!key) throw new Error('configure a chave do Gemini em Ajustes');
   const tried = new Set(), errs = [];
-  const tryModel = async m => {
-    if (!m || tried.has(m)) return null; tried.add(m);
+  const post = async (m, c, last) => {
     let r;
     try{ r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {method: 'POST',
       headers: {'Content-Type': 'application/json', 'x-goog-api-key': key},
-      body: JSON.stringify({contents, ...(sys ? {systemInstruction: {parts: [{text: sys}]}} : {})})}); }
+      body: JSON.stringify({contents: c, ...(sys ? {systemInstruction: {parts: [{text: sys}]}} : {}),
+        ...(tools ? {tools: [{functionDeclarations: tools.decl}], ...(last ? {toolConfig: {functionCallingConfig: {mode: 'NONE'}}} : {})} : {})})}); }
     catch(e){ throw new Error('sem internet'); }
-    const j = await r.json().catch(() => ({}));
+    return {r, j: await r.json().catch(() => ({}))};
+  };
+  const runTool = async f => {
+    const args = f.args || {}; let response;
+    try{ tools.onCall?.(f.name, args); response = await tools.run(f.name, args); }catch(e){ response = {erro: String(e?.message || e)}; }
+    return {functionResponse: {...(f.id ? {id: f.id} : {}), name: f.name, response}};
+  };
+  const tryModel = async m => {
+    if (!m || tried.has(m)) return null; tried.add(m);
+    const c = contents.slice(); let {r, j} = await post(m, c);
+    for (let round = 1; tools && r.ok && round <= 6; round++){
+      const cont = j.candidates?.[0]?.content, calls = (cont?.parts || []).filter(p => p.functionCall);
+      if (!calls.length) break;
+      c.push(cont);                                         // exatamente como veio: a thoughtSignature precisa voltar igual
+      const parts = []; for (const p of calls) parts.push(await runTool(p.functionCall));
+      c.push({role: 'user', parts});
+      ({r, j} = await post(m, c, round === 6));             // na última rodada a IA tem de responder com o que já tem
+    }
     if (r.ok){ const out = (j.candidates?.[0]?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('\n').trim(); if (out){ localStorage.setItem('geminiModel', m); return out; } errs.push({m, s: 0, msg: 'resposta vazia'}); return null; }
     const msg = j.error?.message || ('HTTP ' + r.status);
     if (r.status === 400 && /api key/i.test(msg)) throw new Error('chave do Gemini inválida. Confira em Ajustes → IA');
@@ -2235,7 +2253,8 @@ async function setGoal(){
 
 /* ================= análise com IA ================= */
 const P1 = 'Pessoa 1', P2 = 'Pessoa 2';
-const AI_SYS = `Você é um consultor financeiro pessoal de um casal brasileiro (${P1} e ${P2}). Responda em português do Brasil, de forma curta (até 12 linhas), direta e prática, como numa conversa. Use os números do resumo; não invente dados e diga quando faltar informação. Use listas com "-" e **negrito** nos valores importantes. Não recomende produtos financeiros, bancos ou investimentos específicos. Responda só à pergunta mais recente, sem repetir respostas anteriores. Não use tabelas.`;
+const AI_SYS_BASE = `Você é um consultor financeiro pessoal de um casal brasileiro (${P1} e ${P2}). Responda em português do Brasil, de forma curta (até 12 linhas), direta e prática, como numa conversa. Use os números do resumo; não invente dados e diga quando faltar informação. Use listas com "-" e **negrito** nos valores importantes. Não recomende produtos financeiros, bancos ou investimentos específicos. Responda só à pergunta mais recente, sem repetir respostas anteriores. Não use tabelas.`;
+const AI_SYS = AI_SYS_BASE + ' Quando precisar de dados que não estão no resumo (um mês antigo, os lançamentos de uma categoria, uma loja), consulte com as funções antes de responder, em vez de supor; peça só o período necessário.';
 const brlAI = c => brl(c).replace(/\s/g, ' ');
 function finSummary(){
   const ym = ymOf(today()), A = P1, B = P2, months = [5, 4, 3, 2, 1, 0].map(i => addMonths(ym, -i)), d = D();
@@ -2244,7 +2263,7 @@ function finSummary(){
   L.push(`Renda mensal (mês atual): ${A} ${brlAI(totalIncome('a', ym))}, ${B} ${brlAI(totalIncome('b', ym))}.`);
   L.push(`Livre combinado por mês: ${A} ${brlAI(allowance().a)}, ${B} ${brlAI(allowance().b)}.`);
   const fx = d.fixed.filter(f => f.active !== false && f.start <= ym);
-  if (fx.length) L.push(`Contas fixas (${brlAI(fx.reduce((a, f) => a + f.amount, 0))}/mês): ` + fx.map(f => `${f.desc} ${brlAI(f.amount)}`).join('; ') + '.');
+  if (fx.length) L.push(`Contas fixas (${brlAI(fx.reduce((a, f) => a + f.amount, 0))}/mês): ` + fx.map(f => `${noIds(f.desc)} ${brlAI(f.amount)}`).join('; ') + '.');
   const lims = budgetRows(ym).filter(r => r.limit && !isFund(r.id));
   if (lims.length) L.push('Limites mensais: ' + lims.map(r => `${catOf(r.id).name} ${brlAI(r.limit)}`).join('; ') + '.');
   L.push('\nPor mês (gasto total | casa variáveis | livre ' + A + ' | livre ' + B + ' | contas fixas pagas | guardado):');
@@ -2261,20 +2280,20 @@ function finSummary(){
   const mer = {};
   allParts().filter(p => last3.includes(p.ym) && p.tx.desc && !p.tx.fixedId).forEach(p => { const k = merchantKey(p.tx.desc); if (!k) return; const o = mer[k] = mer[k] || {name: (d.merchants || {})[k]?.name || p.tx.desc, t: 0, n: 0}; o.t += p.amount; o.n++; });
   const topM = Object.values(mer).sort((x, y) => y.t - x.t).slice(0, 20);
-  if (topM.length) L.push('\nOnde mais gastaram (últimos 3 meses): ' + topM.map(o => `${o.name} ${brlAI(o.t)} (${o.n}x)`).join('; ') + '.');
+  if (topM.length) L.push('\nOnde mais gastaram (últimos 3 meses): ' + topM.map(o => `${noIds(o.name)} ${brlAI(o.t)} (${o.n}x)`).join('; ') + '.');
   const f = forecast(ym);
   if (f && f.dnow >= 3){
     const fl = x => `${x.label.replace(/<[^>]+>/g, '').replace(pname('a'), A).replace(pname('b'), B).trim()}: ${brlAI(x.spent)} até agora, previsão ${brlAI(x.projected)} de ${brlAI(x.limit)}${x.over ? ' (já passou)' : x.risk ? ` (estoura ~dia ${x.day})` : ''}`;
     L.push(`\nPrevisão do mês atual (dia ${f.dnow} de ${f.days}): ` + [f.casa.limit ? f.casa : null, ...f.livre, ...f.cats].filter(Boolean).map(fl).join('; ') + '.');
   }
   const rec = recurring();
-  if (rec.length) L.push('\nGastos que se repetem todo mês: ' + rec.map(r => `${r.name} ~${brlAI(r.amount)}/mês (${r.months} meses${r.stale ? ', parou há 2+ meses' : ''})`).join('; ') + '.');
+  if (rec.length) L.push('\nGastos que se repetem todo mês: ' + rec.map(r => `${noIds(r.name)} ~${brlAI(r.amount)}/mês (${r.months} meses${r.stale ? ', parou há 2+ meses' : ''})`).join('; ') + '.');
   const g = reserveGoal();
   if (g) L.push(`\nReserva de emergência: ${brlAI(g.bal)} de meta ${brlAI(g.goal)}; guardando ${brlAI(g.monthly)}/mês${g.eta ? `, chega em ${monthName(g.eta)}` : ''}.`);
   const all = allParts(), nx = [1, 2, 3].map(i => addMonths(ym, i)).map(m => `${monthName(m)} ${brlAI(all.filter(p => p.ym === m && p.n > 1).reduce((a, p) => a + p.amount, 0))}`);
   L.push('Parcelas já comprometidas: ' + nx.join('; ') + '.');
   const bal = balance(); L.push(`Acerto entre o casal hoje: ${bal === 0 ? 'ninguém deve' : `${bal > 0 ? B : A} deve ${brlAI(Math.abs(bal))} para ${bal > 0 ? A : B}`}.`);
-  return L.join('\n');
+  return toAI(L.join('\n'));
 }
 const AI_QS = [
   ['📊 Analisar o mês', 'Analise o mês atual: onde estamos bem, onde estouramos ou vamos estourar, e uma sugestão prática para o resto do mês.'],
@@ -2285,6 +2304,19 @@ const AI_QS = [
   ['🛍️ Posso gastar?', '']];
 let aiChat = [];
 const toAI = t => { let s = String(t); [['a', P1], ['b', P2]].forEach(([k, P]) => { const n = pname(k); if (n && n.length > 1) s = s.replace(new RegExp(n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), P); }); return s; };
+/* tira de um texto livre (descrição, loja, observação) o que identifica cartão, conta, chave PIX, CPF/CNPJ, telefone ou e-mail */
+function noIds(t){
+  let s = String(t ?? '').replace(/[^\s@]+@[^\s@]+/g, ' ')                                             // e-mail
+    .replace(/\b[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}\b/gi, ' ')             // chave PIX aleatória
+    .replace(/[\d*•]{3}\.[\d*•]{3}\.[\d*•]{3}-[\d*•]{2}/g, ' ').replace(/\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}/g, ' ')   // CPF (até mascarado) e CNPJ
+    .replace(/(?:\d{4}[ .-]){3}\d{1,4}/g, ' ')                                                         // número do cartão
+    .replace(/(?:\+?55\s*)?(?:\(\d{2}\)|\b\d{2})\s*9?\d{4}[-\s]?\d{4}\b/g, ' ')                       // telefone
+    .replace(/\b(final|finais|terminad[oa])(\s+(?:de|em|do|cart[aã]o))*\s*:?\s*\d{4}\b/gi, ' ').replace(/[*•xX]{2,}[\s.-]*\d{3,4}\b/g, ' ')   // final do cartão
+    .replace(/(?<![\p{L}\d])(ag[eê]ncia|ag|conta|c\/c|cc)\b\.?\s*:?\s*\d{3,}(?:-[\dxX])?/giu, ' ')              // agência e conta
+    .replace(/\d{5,}(?:-[\dxX])?/g, ' ');                                                             // qualquer número comprido
+  for (const c of D().cards) if (/^\d{3,}$/.test(c.last4 || '')) s = s.replace(new RegExp(`(?<!\\d)${c.last4}(?!\\d)`, 'g'), ' ');
+  return s.replace(/\s+/g, ' ').trim();
+}
 const fromAI = t => String(t).replace(/Pessoa 1/g, pname('a')).replace(/Pessoa 2/g, pname('b'));
 function mdLite(t){
   // tabelas em markdown viram linhas simples "a · b · c"
@@ -2292,10 +2324,94 @@ function mdLite(t){
   t = esc(fromAI(t)).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/^#{1,4}\s*(.+)$/gm, '<b>$1</b>').replace(/(^|\s)\*([^*\n]+)\*/g, '$1<i>$2</i>');
   return t.split('\n').map(l => /^\s*[-*•]\s+/.test(l) ? `<div style="padding-left:14px;text-indent:-10px">• ${l.replace(/^\s*[-*•]\s+/, '')}</div>` : l.trim() ? `<div>${l}</div>` : '<div style="height:6px"></div>').join('');
 }
+/* ---- dados que a IA pode pedir durante a conversa (chamada de funções do Gemini). Tudo roda no celular; só o resultado vai para a IA ---- */
+const AI_MAX = 300;
+const _pDe = {type: 'string', description: 'data inicial AAAA-MM-DD'}, _pAte = {type: 'string', description: 'data final AAAA-MM-DD'};
+const AI_TOOLS_DECL = [
+  {name: 'lancamentos', description: `Lista os gastos e as receitas extras de um período, pela data da compra: data, valor em reais, categoria, loja/descrição, forma de pagamento e quem pagou. Compra parcelada aparece uma vez, com o valor cheio, o número de parcelas e o valor da parcela. A renda mensal não aparece aqui (use resumo_mes). Até ${AI_MAX} itens, dos mais recentes para os mais antigos; "total_itens" e os totais em reais contam todos.`,
+   parameters: {type: 'object', properties: {de: _pDe, ate: _pAte, categoria: {type: 'string', description: 'opcional: nome da categoria ou subcategoria'}, busca: {type: 'string', description: 'opcional: parte do nome da loja ou da descrição'}}, required: ['de', 'ate']}},
+  {name: 'totais_por_categoria', description: 'Total gasto por categoria e subcategoria em cada mês, em reais, e quanto cada pessoa pagou. Parcelas contam no mês de cada uma. Até 24 meses por consulta.',
+   parameters: {type: 'object', properties: {mes_de: {type: 'string', description: 'mês inicial AAAA-MM'}, mes_ate: {type: 'string', description: 'mês final AAAA-MM'}}, required: ['mes_de', 'mes_ate']}},
+  {name: 'resumo_mes', description: 'Fechamento de um mês, em reais: renda de cada pessoa, receitas extras, gastos, sobra, quanto guardaram, saldo das reservas, limites por categoria e comparação com o mês anterior.',
+   parameters: {type: 'object', properties: {mes: {type: 'string', description: 'mês AAAA-MM'}}, required: ['mes']}},
+  {name: 'recorrentes', description: 'Gastos que se repetem todo mês (assinaturas e parecidos) nos últimos 6 meses: nome, valor típico, categoria, em quantos meses apareceu e a última cobrança.'},
+  {name: 'reservas', description: 'Saldo atual de cada reserva (de cada pessoa, do casal e as caixinhas) e a meta da reserva de emergência.'}];
+const aiNorm = t => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+const okDate = v => /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(v || ''), okYm = v => /^\d{4}-(0[1-9]|1[0-2])$/.test(v || '');
+function aiPair(x, y, ok, fmt){ if (!ok(x) || !ok(y)) throw new Error('período inválido: use ' + fmt); return x <= y ? [x, y] : [y, x]; }
+const AI_FNS = {
+  lancamentos(a){
+    const [de, ate] = aiPair(a.de, a.ate, okDate, 'AAAA-MM-DD em "de" e "ate"'), inR = x => x.date >= de && x.date <= ate, R = c => c / 100, d = D();
+    let cats = null; const qc = aiNorm(fromAI(a.categoria || '')), q = aiNorm(fromAI(a.busca || ''));
+    if (qc){
+      const names = c => [aiNorm(c.name), aiNorm(catLabel(c.id))];
+      cats = d.categories.filter(c => names(c).includes(qc)); if (!cats.length) cats = d.categories.filter(c => names(c).some(n => n.includes(qc)));
+      if (!cats.length) return {erro: 'categoria não encontrada', categorias: d.categories.map(c => catLabel(c.id))};
+    }
+    const hit = (...ts) => !q || ts.some(t => aiNorm(t).includes(q));
+    const gastos = d.tx.filter(t => inR(t) && (!cats || cats.some(c => inCat(t.category, c.id)))).map(t => {
+      const desc = noIds(t.desc), loja = noIds((d.merchants || {})[merchantKey(t.desc)]?.name) || desc, n = Math.max(1, t.installments || 1), pb = paidBy({tx: t, amount: t.amount});
+      return hit(loja, desc) && {tipo: 'gasto', data: t.date, valor: R(t.amount), categoria: catLabel(t.category), descricao: loja,
+        pagamento: t.card ? 'cartão' : noIds(t.method).toLowerCase() || 'não informado',
+        quem_pagou: t.payer === 'both' ? `${P1} e ${P2}` : t.payer === 'b' ? P2 : P1, ...(t.payer === 'both' ? {pago_pessoa_1: R(pb.a), pago_pessoa_2: R(pb.b)} : {}),
+        ...(n > 1 ? {parcelas: n, valor_parcela: R(Math.floor(t.amount / n))} : {})};
+    }).filter(Boolean);
+    const receitas = cats ? [] : extrasList().filter(inR).map(x => ({tipo: 'receita', data: x.date, valor: R(x.amount), descricao: noIds(x.desc || x.note) || 'Receita extra', quem_recebeu: x.person === 'b' ? P2 : P1})).filter(x => hit(x.descricao));
+    const all = [...gastos, ...receitas].sort((x, y) => y.data.localeCompare(x.data)), sum = l => Math.round(l.reduce((s, x) => s + x.valor * 100, 0)) / 100;
+    return {de, ate, total_itens: all.length, ...(all.length > AI_MAX ? {aviso: `lista cortada: só os ${AI_MAX} mais recentes de ${all.length}`} : {}), total_gastos: sum(gastos), total_receitas: sum(receitas), itens: all.slice(0, AI_MAX)};
+  },
+  totais_por_categoria(a){
+    const [de, ate] = aiPair(a.mes_de, a.mes_ate, okYm, 'AAAA-MM em "mes_de" e "mes_ate"');
+    if (monthsBetween(de, ate) >= 24) throw new Error('peça no máximo 24 meses por vez');
+    const v = by => ({total: (by.a + by.b) / 100, pessoa_1: by.a / 100, pessoa_2: by.b / 100}), rank = m => Object.entries(m).sort((x, y) => y[1].a + y[1].b - x[1].a - x[1].b);
+    const meses = [];
+    for (let ym = de; ym <= ate; ym = addMonths(ym, 1)){
+      const top = rank(catSpendBy(ym)), subs = rank(subSpendBy(ym));
+      meses.push({mes: ym, ...v(top.reduce((s, [, c]) => ({a: s.a + c.a, b: s.b + c.b}), {a: 0, b: 0})), categorias: top.map(([id, c]) => {
+        const sb = subs.filter(([k]) => k !== id && topCat(k) === id).map(([k, x]) => ({subcategoria: catOf(k).name, ...v(x)}));
+        return {categoria: catOf(id).name, ...v(c), ...(sb.length ? {subcategorias: sb} : {})}; })});
+    }
+    return {contagem: aiCount(), pessoas: `pessoa_1 e pessoa_2 = quanto ${P1} e ${P2} pagaram`, meses};
+  },
+  resumo_mes(a){
+    const ym = a.mes; if (!okYm(ym)) throw new Error('mês inválido: use AAAA-MM');
+    const m = monthStats(ym), prev = monthStats(addMonths(ym, -1)), R = c => c / 100, now = ymOf(today());
+    const who = (inc, ext, part, paid, sav) => ({renda_total: R(inc), renda_mensal: R(inc - ext), extras: R(ext), parte_nos_gastos: R(part), pagou: R(paid), sobra: R(inc - part), guardou: R(sav)});
+    return {mes: ym, ...(ym === now ? {aviso: 'mês em andamento'} : ym > now ? {aviso: 'mês futuro: só o que já está comprometido'} : {}), contagem: aiCount(),
+      renda_total: R(m.ia + m.ib), gastos: R(m.tot), sobra: R(m.ia + m.ib - m.tot), gastos_mes_anterior: R(prev.tot), parcelas_e_lancamentos: m.n,
+      pessoa_1: who(m.ia, m.xa, m.sa, m.paidA, m.savA), pessoa_2: who(m.ib, m.xb, m.sb, m.paidB, m.savB), guardado_casal: R(m.savJ),
+      limites: limitNodes(ym).map(r => ({categoria: catLabel(r.id), limite: R(r.limit), gasto: R(r.spent), passou: r.spent > r.limit})),
+      caixinhas: fundNodes(ym).map(aiFund),
+      por_categoria: Object.entries(m.cats).sort((x, y) => y[1] - x[1]).map(([id, v]) => ({categoria: catOf(id).name, total: R(v), mes_anterior: R(prev.cats[id] || 0)}))};
+  },
+  recorrentes(){
+    return {recorrentes: recurring().map(r => ({nome: noIds(r.name), valor_mensal: r.amount / 100, categoria: catLabel(r.category), meses: r.months, ultima: r.last, ...(r.stale ? {aviso: 'parou há 2 meses ou mais'} : {})}))};
+  },
+  reservas(){
+    const tot = k => D().savings.filter(x => x.owner === k && !x.fund).reduce((s, x) => s + x.amount, 0) / 100, g = reserveGoal();
+    return {guardado: [{reserva: P1, saldo: tot('a')}, {reserva: P2, saldo: tot('b')}, {reserva: 'Casal', saldo: tot('joint')}],
+      caixinhas: fundNodes().map(aiFund),
+      reserva_de_emergencia: g ? {saldo: g.bal / 100, meta: g.goal / 100, meta_definida_por: g.custom ? 'casal' : 'sugestão do app (6 meses do custo essencial)', faltam: g.missing / 100, guardando_por_mes: g.monthly / 100, chega_na_meta: g.eta} : 'nenhuma caixinha marcada como reserva de verdade'};
+  }
+};
+const aiCount = () => monthView === 'compra' ? 'cartão no mês da compra' : 'cartão no mês do vencimento da fatura';
+const aiFund = st => ({caixinha: catLabel(st.cat), tipo: st.reserve ? 'dinheiro guardado de verdade' : 'limite que acumula, só no app', saldo: st.balance / 100, valor_por_mes: st.monthly / 100});
+const deepAI = v => typeof v === 'string' ? toAI(v) : Array.isArray(v) ? v.map(deepAI) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deepAI(x)])) : v;
+function aiRun(name, args){ if (!Object.hasOwn(AI_FNS, name)) throw new Error('função desconhecida'); return deepAI(AI_FNS[name](args || {})); }
+/* o que a IA pediu, para mostrar na tela; null se o pedido veio com período inválido (ela recebe o erro e pede de novo) */
+function aiCallLabel(name, a){
+  const br = d => d.split('-').reverse().join('/'), mes = m => monthName(m).toLowerCase();
+  try{
+    if (name === 'lancamentos'){ const [de, ate] = aiPair(a.de, a.ate, okDate, ''); return `lançamentos de ${br(de)} a ${br(ate)}${a.categoria ? `, categoria ${a.categoria}` : ''}${a.busca ? `, busca “${a.busca}”` : ''}`; }
+    if (name === 'totais_por_categoria'){ const [de, ate] = aiPair(a.mes_de, a.mes_ate, okYm, ''); return 'totais por categoria de ' + (de === ate ? mes(de) : `${mes(de)} a ${mes(ate)}`); }
+    if (name === 'resumo_mes') return okYm(a.mes) ? 'resumo de ' + mes(a.mes) : null;
+  }catch(e){ return null; }
+  return {recorrentes: 'gastos que se repetem', reservas: 'reservas'}[name] || null;
+}
 function drawChat(noScroll){
   const el = $('#aiChat'); if (!el) return;
   el.innerHTML = aiChat.map(m => m.role === 'user' ? `<div class="small" style="margin:10px 0 4px;text-align:right"><span style="background:var(--pri);color:#fff;padding:6px 10px;border-radius:12px;display:inline-block;text-align:left">${esc(fromAI(m.text))}</span></div>`
-    : `<div class="note" style="margin:4px 0 8px">${m.wait ? '🤖 Pensando…' : m.err ? `<span class="bad">${esc(m.text)}</span>` : mdLite(m.text)}</div>`).join('');
+    : `<div class="note" style="margin:4px 0 8px">${m.wait ? `🤖 ${esc(fromAI(m.status || 'Pensando…'))}` : m.err ? `<span class="bad">${esc(m.text)}</span>` : mdLite(m.text) + (m.used?.length ? `<div class="small mute" style="margin-top:8px">🔎 A IA consultou: ${esc(fromAI(m.used.join('; ')))}</div>` : '')}</div>`).join('');
   const busy = aiChat.some(m => m.wait);
   document.querySelectorAll('#aiQs .chip, #aiAsk').forEach(b => { b.disabled = busy; b.style.opacity = busy ? .5 : 1; });
   if (aiChat.length) el.insertAdjacentHTML('beforeend', `<div style="text-align:right"><a href="#" class="small" style="color:var(--pri)" onclick="aiChat=[];drawChat();return false">🗑️ Limpar conversa</a></div>`);
@@ -2311,7 +2427,7 @@ function analysisBody(){
     <div id="aiChat"></div>
     <textarea id="aiQ" rows="2" placeholder="Pergunte o que quiser. Ex: dá para fazer uma viagem de R$ 4.000 em março?" style="margin-top:8px"></textarea>
     <div class="actions">${key ? `<button id="aiAsk" onclick="askAI()">Perguntar</button>` : ''}<button class="ghost" onclick="copyAnalysis()">📋 Copiar para ${key ? 'outra IA' : 'o ChatGPT/Gemini'}</button></div>
-    <div class="small mute" style="margin-top:6px">${key ? 'Vai para o Gemini só um resumo: totais, categorias e nomes de lojas, sem os nomes de vocês e sem cartões.' : 'Sem chave do Gemini: copie e cole no ChatGPT ou Gemini. Com uma chave (Ajustes → IA) a resposta aparece aqui.'}</div>`;
+    <div class="small mute" style="margin-top:6px">${key ? 'Vai para o Gemini um resumo (totais, categorias e nomes de lojas) e, se a IA precisar, os lançamentos que ela consultar, que aparecem embaixo da resposta. Sempre sem os nomes de vocês e sem cartões.' : 'Sem chave do Gemini: copie e cole no ChatGPT ou Gemini. Com uma chave (Ajustes → IA) a resposta aparece aqui.'}</div>`;
 }
 function openAnalysis(q, auto){
   closeSheet(); tab = 'planejar'; planMode = 'ia'; render(); scrollTo(0, 0);
@@ -2329,7 +2445,7 @@ function aiQuick(i){
 }
 async function copyAnalysis(){
   const q = ($('#aiQ')?.value || '').trim() || AI_QS[0][1];
-  const txt = `${AI_SYS}\n\nResumo das nossas finanças:\n${finSummary()}\n\nPergunta: ${toAI(q)}`;
+  const txt = `${AI_SYS_BASE}\n\nResumo das nossas finanças:\n${finSummary()}\n\nPergunta: ${toAI(q)}`;
   if (await copyText(txt)) toast('Copiado. Cole no ChatGPT ou Gemini'); else toast('Não consegui copiar');
 }
 async function askAI(){
@@ -2343,7 +2459,9 @@ async function askAI(){
   const turns = hist.slice(-10); while (turns.length && turns[0].role !== 'user') turns.shift();
   const contents = turns.map((m, i) => ({role: m.role, parts: [{text: (i === 0 ? 'Resumo das nossas finanças:\n' + finSummary() + '\n\nPergunta: ' : '') + m.text}]}));
   const slot = aiChat[aiChat.length - 1];
-  try{ slot.text = await geminiCall(contents, AI_SYS); slot.wait = false; }
+  slot.used = [];
+  const onCall = (name, args) => { const l = aiCallLabel(name, args); if (!l) return; if (!slot.used.includes(l)) slot.used.push(l); slot.status = `Consultando ${l}…`; drawChat(true); };
+  try{ slot.text = await geminiCall(contents, AI_SYS, {decl: AI_TOOLS_DECL, run: aiRun, onCall}); slot.wait = false; }
   catch(e){ slot.wait = false; slot.err = true; slot.text = 'Não deu certo: ' + e.message; }
   drawChat();
 }
