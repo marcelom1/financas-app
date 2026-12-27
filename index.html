@@ -139,7 +139,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.27-2';
+const APP_VERSION = '2026.12.27-3';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -2254,7 +2254,7 @@ async function setGoal(){
 /* ================= análise com IA ================= */
 const P1 = 'Pessoa 1', P2 = 'Pessoa 2';
 const AI_SYS_BASE = `Você é um consultor financeiro pessoal de um casal brasileiro (${P1} e ${P2}). Responda em português do Brasil, de forma curta (até 12 linhas), direta e prática, como numa conversa. Use os números do resumo; não invente dados e diga quando faltar informação. Use listas com "-" e **negrito** nos valores importantes. Não recomende produtos financeiros, bancos ou investimentos específicos. Responda só à pergunta mais recente, sem repetir respostas anteriores. Não use tabelas.`;
-const AI_SYS = AI_SYS_BASE + ' Quando precisar de dados que não estão no resumo (um mês antigo, os lançamentos de uma categoria, uma loja), consulte com as funções antes de responder, em vez de supor; peça só o período necessário.';
+const AI_SYS = AI_SYS_BASE + ' Quando precisar de dados que não estão no resumo (um mês antigo, os lançamentos de uma categoria, uma loja), consulte com as funções antes de responder, em vez de supor; peça só o período necessário. Quando perguntarem se dá para comprar ou gastar um valor, use simular_compra e responda com base no resultado, em vez de fazer a conta por conta própria; diga o que foi suposto (de quem é o gasto, parcelas, forma de pagamento).';
 const brlAI = c => brl(c).replace(/\s/g, ' ');
 function finSummary(){
   const ym = ymOf(today()), A = P1, B = P2, months = [5, 4, 3, 2, 1, 0].map(i => addMonths(ym, -i)), d = D();
@@ -2335,19 +2335,91 @@ const AI_TOOLS_DECL = [
   {name: 'resumo_mes', description: 'Fechamento de um mês, em reais: renda de cada pessoa, receitas extras, gastos, sobra, quanto guardaram, saldo das reservas, limites por categoria e comparação com o mês anterior.',
    parameters: {type: 'object', properties: {mes: {type: 'string', description: 'mês AAAA-MM'}}, required: ['mes']}},
   {name: 'recorrentes', description: 'Gastos que se repetem todo mês (assinaturas e parecidos) nos últimos 6 meses: nome, valor típico, categoria, em quantos meses apareceu e a última cobrança.'},
-  {name: 'reservas', description: 'Saldo atual de cada reserva (de cada pessoa, do casal e as caixinhas) e a meta da reserva de emergência.'}];
+  {name: 'reservas', description: 'Saldo atual de cada reserva (de cada pessoa, do casal e as caixinhas) e a meta da reserva de emergência.'},
+  {name: 'simular_compra', description: 'Simula uma compra sem gravar nada e calcula o efeito mês a mês, em reais: valor livre de cada pessoa ou limite da casa, limite da categoria, parcelas já comprometidas, sobra típica e atraso na meta da reserva. Use sempre que perguntarem se dá para gastar ou comprar algo.',
+   parameters: {type: 'object', properties: {valor: {type: 'number', description: 'valor total em reais'}, parcelas: {type: 'integer', description: 'opcional: número de parcelas (padrão 1)'}, data: {type: 'string', description: 'opcional: dia da compra AAAA-MM-DD (padrão hoje)'},
+     de_quem: {type: 'string', enum: ['pessoa_1', 'pessoa_2', 'casal'], description: 'opcional: de quem é o gasto. "casal" para coisas da casa ou dos dois; se não der para saber, omita (vale quem está perguntando)'},
+     pagamento: {type: 'string', enum: ['cartao', 'a_vista'], description: 'opcional: padrão a_vista em 1x e cartao quando parcelado'}, categoria: {type: 'string', description: 'opcional: a categoria do app que mais combina com a compra'}}, required: ['valor']}}];
 const aiNorm = t => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
 const okDate = v => /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(v || ''), okYm = v => /^\d{4}-(0[1-9]|1[0-2])$/.test(v || '');
 function aiPair(x, y, ok, fmt){ if (!ok(x) || !ok(y)) throw new Error('período inválido: use ' + fmt); return x <= y ? [x, y] : [y, x]; }
+function aiCats(text){
+  const q = aiNorm(fromAI(text)), names = c => [aiNorm(c.name), aiNorm(catLabel(c.id))], l = D().categories; if (!q) return [];
+  const exact = l.filter(c => names(c).includes(q)); return exact.length ? exact : l.filter(c => names(c).some(n => n.includes(q)));
+}
+const aiNoCat = () => ({erro: 'categoria não encontrada', categorias: D().categories.map(c => catLabel(c.id))});
+/* confere e completa o pedido de simular_compra */
+function aiCompra(a){
+  const amount = typeof a.valor === 'number' ? Math.round(a.valor * 100) : parseMoney(a.valor), n = a.parcelas == null ? 1 : Number(a.parcelas), date = a.data || today();
+  if (!(amount > 0) || !Number.isFinite(amount)) throw new Error('valor inválido: use o total em reais, maior que zero');
+  if (!Number.isInteger(n) || n < 1 || n > 60) throw new Error('parcelas inválidas: use de 1 a 60');
+  if (!okDate(date)) throw new Error('data inválida: use AAAA-MM-DD');
+  const who = a.de_quem ? {pessoa_1: 'a', pessoa_2: 'b', casal: 'casal'}[a.de_quem] : cfg?.me || 'a';
+  if (!who) throw new Error('de_quem inválido: use pessoa_1, pessoa_2 ou casal');
+  return {amount, n, date, who, onCard: n > 1 || a.pagamento === 'cartao'};
+}
 const AI_FNS = {
+  simular_compra(a){
+    const {amount, n, date, who, onCard} = aiCompra(a), R = c => c / 100, now = ymOf(today()), payer = who === 'casal' ? cfg?.me || 'a' : who;
+    const cat = a.categoria ? aiCats(a.categoria)[0] : null; if (a.categoria && !cat) return aiNoCat();
+    const card = onCard ? D().cards.find(c => c.owner === payer) : null;
+    // mesma regra de parcelas e faturas dos lançamentos de verdade; nada é gravado
+    const ps = parts({amount, date, installments: n, card: card?.id, payer, split: who === 'casal' ? 'prop' : who}), all = allParts(), fc = forecast(now), alertas = [];
+    const effect = (nome, ym, limit, before, add, proj) => {
+      const after = before + add, projAfter = proj == null ? null : proj + add;      // a compra entra uma vez só: não segue o ritmo do mês
+      if (after > limit) alertas.push(`${ym}: ${before > limit ? 'já tinha passado de' : 'passa de'} ${nome} (${brlAI(after)} de ${brlAI(limit)})`);
+      else if (projAfter > limit) alertas.push(`${ym}: cabe hoje, mas no ritmo atual ${proj > limit ? 'já ia passar' : 'passa'} de ${nome} até o fim do mês (previsão ${brlAI(projAfter)} de ${brlAI(limit)})`);
+      return {limite: R(limit), gasto_antes: R(before), gasto_depois: R(after), resta_depois: R(limit - after), ...(projAfter == null ? {} : {previsao_fim_do_mes_antes: R(proj), previsao_fim_do_mes_depois: R(projAfter)})};
+    };
+    const fundCat = cat && [cat.id, topCat(cat.id)].find(isFund);
+    const meses = ps.slice(0, 12).map(p => {
+      const ym = p.ym, f = ym === now && fc && fc.dnow >= 3 ? fc : null, o = {mes: ym, parcela: R(p.amount)};
+      if (who === 'casal'){
+        const rows = budgetRows(ym).filter(r => r.limit), lim = rows.reduce((s, r) => s + r.limit, 0);
+        const spent = all.filter(x => x.ym === ym && !x.tx.fixedId && (x.tx.split === 'prop' || x.tx.split === 'half')).reduce((s, x) => s + x.amount, 0);
+        Object.assign(o, {parte_pessoa_1: R(p.a), parte_pessoa_2: R(p.b)});
+        if (lim) o.casa_variaveis = effect('soma dos limites da casa', ym, lim, spent, p.amount, f?.casa.projected);
+      } else {
+        const st = livreState(who, ym);
+        if (st.lim) o.livre = effect(`valor livre de ${who === 'b' ? P2 : P1}`, ym, st.lim, st.spent, p.amount, f?.livre.find(x => x.k === who)?.projected);
+      }
+      if (cat && !fundCat) limitNodes(ym).filter(r => inCat(cat.id, r.id)).forEach(r => {
+        (o.limites_categoria = o.limites_categoria || []).push({categoria: catLabel(r.id), ...effect(`limite de ${catLabel(r.id)}`, ym, r.limit, r.spent, p.amount, f?.cats.find(x => x.id === r.id)?.projected)}); });
+      const inst = all.filter(x => x.ym === ym && x.n > 1).reduce((s, x) => s + x.amount, 0);
+      o.parcelas_comprometidas_antes = R(inst); o.parcelas_comprometidas_depois = R(inst + (n > 1 ? p.amount : 0));
+      return o;
+    });
+    const out = {aviso: 'simulação: nada foi gravado', contagem: aiCount(), compra: {valor: R(amount), parcelas: n, data: date, de_quem: who === 'casal' ? 'casal (dividido pela renda)' : who === 'b' ? P2 : P1, pagamento: onCard ? 'cartão' : 'à vista', categoria: cat ? catLabel(cat.id) : 'não informada'}};
+    if (!a.de_quem) out.suposicao = 'de_quem não informado: considerado gasto pessoal de quem está perguntando';
+    if (onCard && !card) out.obs_cartao = 'nenhum cartão cadastrado para essa pessoa: a 1ª parcela foi contada no mês da compra';
+    else if (onCard && D().cards.filter(c => c.owner === payer).length > 1) out.obs_cartao = 'essa pessoa tem mais de um cartão: foi usado o fechamento do primeiro cadastrado; em outro cartão a 1ª parcela pode cair em outro mês';
+    if (who !== 'casal' && !livreState(who, now).lim) out.obs_livre = 'essa pessoa não tem valor livre definido no app';
+    if (cat && !fundCat && !limitNodes(now).some(r => inCat(cat.id, r.id))) out.obs_categoria = 'essa categoria não tem limite definido';
+    out.meses = meses; if (n > 12) out.obs_meses = `só os 12 primeiros meses; a última parcela é em ${ps[n - 1].ym}`;
+    if (fundCat){
+      const bal = fundState(fundCat, ps[0].ym > now ? ps[0].ym : now).balance; out.caixinha = {caixinha: catLabel(fundCat), saldo_antes: R(bal), saldo_depois_de_pagar_tudo: R(bal - amount)};
+      if (amount > bal) alertas.push(`a caixinha ${catLabel(fundCat)} não cobre a compra (saldo ${brlAI(bal)})`);
+    }
+    // meses completos com lançamentos: quanto costuma sobrar da renda
+    const hist = [1, 2, 3].map(i => monthStats(addMonths(now, -i))).filter(m => m.n);
+    if (hist.length){
+      const gasto = Math.round(hist.reduce((s, m) => s + m.tot, 0) / hist.length), renda = incomeFor('a', now) + incomeFor('b', now), maior = Math.max(...ps.map(p => p.amount));
+      out.mes_tipico_do_casal = {meses_usados: hist.length, renda_mensal: R(renda), gasto_medio: R(gasto), sobra: R(renda - gasto), sobra_com_a_parcela: R(renda - gasto - maior)};
+      if (renda && renda - gasto - maior < 0) alertas.push(renda - gasto < 0 ? 'o casal já costuma gastar mais do que a renda mensal' : 'a parcela é maior do que costuma sobrar da renda do casal por mês');
+    }
+    const g = reserveGoal();
+    if (g){
+      const m = g.monthly > 0 ? Math.ceil((g.missing + amount) / g.monthly) : 0;
+      out.reserva_de_emergencia = {saldo: R(g.bal), meta: R(g.goal), guardando_por_mes: R(g.monthly), chega_na_meta: g.missing ? g.eta : 'já atingida',
+        se_o_dinheiro_sair_da_reserva_ou_do_que_guardam: {saldo_menos_a_compra: R(g.bal - amount), ...(m ? {chega_na_meta: addMonths(now, m), meses_de_atraso: m - g.months} : {})}};
+    }
+    out.alertas = alertas.length ? alertas : ['nenhum limite do app é ultrapassado'];
+    return out;
+  },
   lancamentos(a){
     const [de, ate] = aiPair(a.de, a.ate, okDate, 'AAAA-MM-DD em "de" e "ate"'), inR = x => x.date >= de && x.date <= ate, R = c => c / 100, d = D();
-    let cats = null; const qc = aiNorm(fromAI(a.categoria || '')), q = aiNorm(fromAI(a.busca || ''));
-    if (qc){
-      const names = c => [aiNorm(c.name), aiNorm(catLabel(c.id))];
-      cats = d.categories.filter(c => names(c).includes(qc)); if (!cats.length) cats = d.categories.filter(c => names(c).some(n => n.includes(qc)));
-      if (!cats.length) return {erro: 'categoria não encontrada', categorias: d.categories.map(c => catLabel(c.id))};
-    }
+    const q = aiNorm(fromAI(a.busca || '')), cats = a.categoria ? aiCats(a.categoria) : null;
+    if (cats && !cats.length) return aiNoCat();
     const hit = (...ts) => !q || ts.some(t => aiNorm(t).includes(q));
     const gastos = d.tx.filter(t => inR(t) && (!cats || cats.some(c => inCat(t.category, c.id)))).map(t => {
       const desc = noIds(t.desc), loja = noIds((d.merchants || {})[merchantKey(t.desc)]?.name) || desc, n = Math.max(1, t.installments || 1), pb = paidBy({tx: t, amount: t.amount});
@@ -2405,6 +2477,7 @@ function aiCallLabel(name, a){
     if (name === 'lancamentos'){ const [de, ate] = aiPair(a.de, a.ate, okDate, ''); return `lançamentos de ${br(de)} a ${br(ate)}${a.categoria ? `, categoria ${a.categoria}` : ''}${a.busca ? `, busca “${a.busca}”` : ''}`; }
     if (name === 'totais_por_categoria'){ const [de, ate] = aiPair(a.mes_de, a.mes_ate, okYm, ''); return 'totais por categoria de ' + (de === ate ? mes(de) : `${mes(de)} a ${mes(ate)}`); }
     if (name === 'resumo_mes') return okYm(a.mes) ? 'resumo de ' + mes(a.mes) : null;
+    if (name === 'simular_compra'){ const c = aiCompra(a); return `simulação de compra de ${brlAI(c.amount)}${c.n > 1 ? ` em ${c.n}x` : ''}${a.data ? ` em ${br(c.date)}` : ''}`; }
   }catch(e){ return null; }
   return {recorrentes: 'gastos que se repetem', reservas: 'reservas'}[name] || null;
 }
@@ -2435,7 +2508,7 @@ function openAnalysis(q, auto){
 }
 function aiQuick(i){
   const [l, t] = AI_QS[i];
-  if (!t){ const el = $('#aiQ'); el.value = 'Dá para gastar R$ '; el.focus(); el.setSelectionRange(el.value.length, el.value.length); return toast('Complete com o valor e o que é'); }
+  if (!t){ const el = $('#aiQ'); el.value = 'Dá para gastar R$ '; el.focus(); el.setSelectionRange(el.value.length, el.value.length); return toast('Complete com o valor, o que é e em quantas vezes'); }
   if (aiChat.some(m => m.wait)) return;
   $('#aiQ').value = t;
   if (!localStorage.getItem('geminiKey')) return copyAnalysis();
