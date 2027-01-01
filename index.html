@@ -139,7 +139,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2027.01.01-1';
+const APP_VERSION = '2027.01.01-2';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -608,7 +608,8 @@ const APK_URL = 'https://github.com/marcelom1/financas-app/releases/latest/downl
 const SITE_URL = 'https://marcelom1.github.io/financas-app/';
 const shareText = () => `Instala o Nossas Finanças, o app que a gente usa para controlar as contas 💑
 
-Android: baixe o app neste link e abra o arquivo (se o celular pedir, permita instalar apps desta fonte; se o Play Protect avisar, toque em "Instalar assim mesmo"):
+Android: baixe o app neste link e abra o arquivo (se o celular pedir, permita instalar apps desta fonte).
+Se aparecer "O app foi bloqueado" (Play Protect): abra a Play Store → foto do perfil → Play Protect → engrenagem ⚙️ → desligue "Verificar apps com o Play Protect", instale o app e depois ligue de novo:
 ${APK_URL}
 
 iPhone ou computador: abra o site
