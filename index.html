@@ -139,7 +139,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2027.01.01-2';
+const APP_VERSION = '2027.01.01-3';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -3561,10 +3561,20 @@ async function fbSync(manual){
   }
 }
 async function fbWaitWrites(ms){ if (fb) await Promise.race([fb.waitForPendingWrites(fbDb), new Promise(r => setTimeout(r, ms))]); }
+function loginErrMsg(m){
+  const det = String(m).replace(/^cancelado:?\s*/, '');
+  if (/^cancelado/.test(m)) return 'O Google fechou a janela sem concluir o login. Se não foi você que cancelou, tente de novo.' + (det ? ` Detalhe: ${det}` : '');
+  if (/^google 10\b/.test(m)) return `O Google não reconheceu a assinatura do app. Falta cadastrar a SHA-1 no Firebase. Detalhe: ${m}`;
+  if (/^google 7\b/.test(m)) return 'Sem conexão com o Google. Confira a internet e tente de novo.';
+  if (/^google/.test(m)) return 'O Google recusou o login. Detalhe: ' + m;
+  if (/NO_CREDENTIAL/.test(m)) return 'O Google não encontrou uma conta neste celular. Confira em Configurações → Contas e tente de novo.';
+  if (/PROVIDER_CONFIGURATION/.test(m)) return 'Atualize o Google Play Services na Play Store e tente de novo.';
+  return 'Não foi possível entrar: ' + m;
+}
 async function fbLogin(){
   const b = $('#fbLoginBtn'); if (b){ b.disabled = true; b.textContent = 'Entrando…'; }
   try{ await fbSignIn(); fbLoginMsg = ''; if (await fbConnect() && !view) $('#app').innerHTML = '<div class="empty">Carregando os dados…</div>'; else render(); }
-  catch(e){ console.error(e); fbLoginMsg = 'Não foi possível entrar: ' + (e.code || e.message); render(); }
+  catch(e){ console.error(e); fbLoginMsg = loginErrMsg(e.code || e.message || ''); render(); }
 }
 function renderLogin(){
   $('#nav').style.display = 'none'; $('#fab').style.display = 'none';

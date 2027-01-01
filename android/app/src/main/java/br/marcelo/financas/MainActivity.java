@@ -41,7 +41,7 @@ import java.net.URLEncoder;
 public class MainActivity extends Activity {
     /** O app carrega as telas do GitHub Pages: atualizações das telas chegam sem reinstalar. */
     static final String BASE = "https://marcelom1.github.io/financas-app/";
-    private static final int PICK_FILE = 1, TAKE_PHOTO = 3, SAVE_FILE = 4, VOICE = 5;
+    private static final int PICK_FILE = 1, TAKE_PHOTO = 3, SAVE_FILE = 4, VOICE = 5, GOOGLE = 6;
     private String pendingSave;    // texto do arquivo esperando o usuário escolher onde salvar
 
     /** Tela aberta no momento (null quando o app está em segundo plano). */
@@ -291,6 +291,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (req == GOOGLE) { respostaClassica(data); return; }
         if (req == TAKE_PHOTO && fileCallback != null) {
             java.io.File f = ApkProvider.photoFile(this);
             Uri[] result = (res == RESULT_OK && f.exists() && f.length() > 0) ? new Uri[]{Uri.parse("content://" + getPackageName() + ".apk/foto.jpg")} : null;
@@ -362,6 +363,7 @@ public class MainActivity extends Activity {
     /** Login com Google pela janela nativa (Credential Manager). Devolve o idToken para as telas, que entram no Firebase com ele. */
     void googleSignIn(String webClientId) {
         runOnUiThread(() -> {
+            if (loginErro != null) { loginClassico(webClientId, loginErro); return; }   // a janela nova já falhou nesta sessão
             try {
                 androidx.credentials.CredentialManager cm = androidx.credentials.CredentialManager.create(this);
                 com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption opt =
@@ -377,16 +379,42 @@ public class MainActivity extends Activity {
                                 String token = com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
                                         .createFrom(((androidx.credentials.CustomCredential) c).getData()).getIdToken();
                                 googleResult(token, null);
-                            } catch (Exception e) { googleResult(null, "Login do Google inválido: " + e.getMessage()); }
+                            } catch (Throwable e) { googleResult(null, "Login do Google inválido: " + e.getMessage()); }
                         } else googleResult(null, "O Google devolveu um tipo de login inesperado");
                     }
                     @Override public void onError(androidx.credentials.exceptions.GetCredentialException e) {
                         boolean cancel = e instanceof androidx.credentials.exceptions.GetCredentialCancellationException;
-                        googleResult(null, cancel ? "cancelado" : (e.getType() + ": " + e.getMessage()));
+                        String m = e.getType() + ": " + e.getMessage();
+                        // "cancelado" pode ter sido a pessoa: só troca de janela na próxima tentativa
+                        if (cancel) { loginErro = m; googleResult(null, "cancelado: " + e.getMessage()); } else loginClassico(webClientId, m);
                     }
                 });
-            } catch (Exception e) { googleResult(null, e.toString()); }
+            } catch (Throwable e) { loginClassico(webClientId, e.toString()); }
         });
+    }
+    private String loginErro;                       // por que a janela nova falhou
+    /** Segundo caminho: a janela clássica do Google Play Services (igual ao app de compras). A resposta chega em onActivityResult. */
+    @SuppressWarnings("deprecation")
+    private void loginClassico(String webClientId, String motivo) {
+        loginErro = motivo;
+        try {
+            com.google.android.gms.auth.api.signin.GoogleSignInClient g = com.google.android.gms.auth.api.signin.GoogleSignIn.getClient(this,
+                    new com.google.android.gms.auth.api.signin.GoogleSignInOptions.Builder(com.google.android.gms.auth.api.signin.GoogleSignInOptions.DEFAULT_SIGN_IN)
+                            .requestIdToken(webClientId).requestEmail().build());
+            g.signOut().addOnCompleteListener(this, t -> {
+                try { startActivityForResult(g.getSignInIntent(), GOOGLE); } catch (Throwable e) { googleResult(null, motivo + " | " + e); }
+            });
+        } catch (Throwable e) { googleResult(null, motivo + " | " + e); }
+    }
+    @SuppressWarnings("deprecation")
+    private void respostaClassica(Intent data) {
+        try {
+            String token = com.google.android.gms.auth.api.signin.GoogleSignIn.getSignedInAccountFromIntent(data)
+                    .getResult(com.google.android.gms.common.api.ApiException.class).getIdToken();
+            googleResult(token, token == null ? "google sem token | " + loginErro : null);
+        } catch (com.google.android.gms.common.api.ApiException e) {
+            googleResult(null, (e.getStatusCode() == 12501 ? "cancelado: " : "") + "google " + e.getStatusCode() + " | " + loginErro);
+        } catch (Throwable e) { googleResult(null, e + " | " + loginErro); }
     }
     private void googleResult(String token, String err) {
         js("window.onGoogleToken && onGoogleToken(" + (token == null ? "null" : JSONObject.quote(token)) + ", " + (err == null ? "null" : JSONObject.quote(err)) + ")");
