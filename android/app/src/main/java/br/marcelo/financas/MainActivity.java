@@ -503,6 +503,12 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void setReminders(String json) { Reminders.set(MainActivity.this, json); }
         @JavascriptInterface public void voice() { MainActivity.this.voice(); }
         @JavascriptInterface public void saveFile(String name, String text) { MainActivity.this.saveFile(name, text); }
+        @JavascriptInterface public void share(String text) {
+            runOnUiThread(() -> {
+                Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text);
+                try { startActivity(Intent.createChooser(send, "Compartilhar o app")); } catch (Exception ignored) { }
+            });
+        }
         @JavascriptInterface public void googleSignIn(String webClientId) { MainActivity.this.googleSignIn(webClientId); }
         @JavascriptInterface public void installUpdate(String assetUrl, String token) {
             new Thread(() -> doUpdate(assetUrl, token)).start();

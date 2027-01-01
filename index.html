@@ -139,7 +139,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2026.12.27-4';
+const APP_VERSION = '2027.01.01-1';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -542,6 +542,94 @@ function vReservas(){
 
 const ajOpen = new Set();
 function ajTog(k, open){ open ? ajOpen.add(k) : ajOpen.delete(k); }
+/* ===== atalho da chave do Gemini (igual ao app de ordens de serviço): criar no Google → copiar → colar e ativar ===== */
+const KEY_RE = /AIza[0-9A-Za-z_\-]{35}/;
+const hasKey = () => !!localStorage.getItem('geminiKey');
+function keyPanel(){
+  const k = localStorage.getItem('geminiKey') || '';
+  return `<div id="kpBox">
+    ${k ? '' : `<ol style="padding-left:20px;margin:6px 0">
+      <li style="margin-bottom:10px"><b>Crie a chave no site do Google.</b> É grátis e só precisa fazer uma vez. Entre com a conta Google, toque em “Criar chave de API” (ou “Create API key”) e depois em copiar.
+        <div class="actions" style="margin-top:6px"><button onclick="openExt('https://aistudio.google.com/apikey')">🔑 Criar chave grátis</button></div></li>
+      <li><b>Volte aqui e cole.</b> O app salva e testa sozinho.
+        <div class="actions" style="margin-top:6px"><button id="kpPaste" onclick="kpPaste()">📋 Colar e ativar</button></div></li></ol>`}
+    <div class="small ${k ? 'ok' : ''}" id="kpSay" role="status">${k ? `✔ Chave salva neste celular (termina em ${esc(k.slice(-4))}).` : ''}</div>
+    ${k ? `<div class="actions"><button class="ghost" onclick="kpTest()">Testar</button><button class="danger" onclick="kpDelete()">Apagar</button></div>` : ''}
+    <details style="margin-top:8px"><summary class="small" style="color:var(--pri);cursor:pointer">${k ? 'Trocar a chave' : 'Colar à mão'}</summary>
+      <input id="kpIn" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Segure o dedo aqui e toque em Colar" style="margin-top:6px"
+        oninput="if(event.inputType==='insertFromPaste'&&KEY_RE.test(this.value))kpActivate(this.value.match(KEY_RE)[0])" onkeydown="if(event.key==='Enter')kpManual()">
+      <div class="actions"><button class="ghost" onclick="kpManual()">Salvar e testar</button></div></details>
+    <div class="small mute" style="margin-top:8px">A chave fica só neste celular. Pode usar a mesma chave nos outros apps (academia, ordens de serviço). No plano grátis o Google pode usar o que é enviado para melhorar os serviços dele.</div></div>`;
+}
+function openExt(url){ if (isAndroidApp) location.href = url; else window.open(url, '_blank', 'noopener'); }   // no app Android, link de fora abre no navegador
+function kpSay(t, cls = ''){ const el = $('#kpSay'); if (el){ el.className = 'small ' + cls; el.textContent = t; } }
+let kpBusy = false;
+async function kpActivate(key){
+  if (kpBusy) return; kpBusy = true;
+  document.querySelectorAll('#kpBox button').forEach(b => b.disabled = true);
+  kpSay('Testando a chave…');
+  const old = localStorage.getItem('geminiKey');
+  localStorage.setItem('geminiKey', key.trim());
+  let ok = true, msg = '';
+  try{ await geminiCall([{parts: [{text: 'Responda apenas: OK'}]}]); }
+  catch(e){ msg = e.message;
+    if (/inv[aá]lida/.test(msg)){ ok = false; old ? localStorage.setItem('geminiKey', old) : localStorage.removeItem('geminiKey'); } }
+  kpBusy = false; nativeBackup();
+  if (ok && (tab === 'ajustes' || tab === 'planejar') && !$('#sheet.open')) { const top = scrollY; render(); scrollTo(0, top); }
+  const box = $('#kpBox'); if (box) box.outerHTML = keyPanel();
+  if (!ok) return kpSay('Essa chave não funcionou. Confira se copiou a chave inteira (começa com AIza).', 'bad');
+  if (msg) kpSay(`Chave salva, mas o teste não passou agora (${msg}). Tente "Testar" mais tarde.`, 'warn');
+  else { kpSay('✔ Funcionando! A IA respondeu.', 'ok'); toast('IA ativada ✔'); }
+}
+async function kpPaste(){
+  let txt = '';
+  try{ txt = isAndroidApp ? Android.getClipboard() : await navigator.clipboard.readText(); }catch(e){}
+  const m = String(txt || '').match(KEY_RE);
+  if (m) return kpActivate(m[0]);
+  const d = document.querySelector('#kpBox details'); if (d) d.open = true; $('#kpIn')?.focus();
+  kpSay(txt ? 'Não achei uma chave no que foi copiado. No site do Google, toque no botão de copiar ao lado da chave e volte aqui.' : 'Não consegui ler o que foi copiado. Segure o dedo no campo abaixo e toque em Colar.', 'warn');
+}
+function kpManual(){ const v = ($('#kpIn')?.value || '').trim(); if (!v) return kpSay('Cole a chave primeiro.', 'warn'); kpActivate((v.match(KEY_RE) || [v])[0]); }
+async function kpTest(){
+  kpSay('Testando…');
+  try{ await geminiCall([{parts: [{text: 'Responda apenas: OK'}]}]); kpSay('✔ Funcionando! A IA respondeu.', 'ok'); }
+  catch(e){ kpSay(e.message, 'bad'); }
+}
+async function kpDelete(){
+  if (!(await ask('Apagar a chave do Gemini deste celular?', {ok: 'Apagar', danger: true}))) return;
+  localStorage.removeItem('geminiKey'); nativeBackup(); const box = $('#kpBox'); if (box) box.outerHTML = keyPanel(); toast('Chave apagada');
+  if (tab === 'ajustes') { const top = scrollY; render(); scrollTo(0, top); }
+}
+function openKeySetup(){ openSheet(`<h3>🔑 Ativar a IA (grátis)</h3><div class="small mute">Com a chave do Gemini, fotos, prints, faturas em PDF, lançar por voz e as perguntas ficam automáticas.</div>${keyPanel()}
+  <div class="actions"><button class="ghost" onclick="closeSheet()">Fechar</button></div>`); }
+
+/* ===== compartilhar o app com a Gabi (ou quem for usar junto) ===== */
+const APK_URL = 'https://github.com/marcelom1/financas-app/releases/latest/download/Financas.apk';
+const SITE_URL = 'https://marcelom1.github.io/financas-app/';
+const shareText = () => `Instala o Nossas Finanças, o app que a gente usa para controlar as contas 💑
+
+Android: baixe o app neste link e abra o arquivo (se o celular pedir, permita instalar apps desta fonte; se o Play Protect avisar, toque em "Instalar assim mesmo"):
+${APK_URL}
+
+iPhone ou computador: abra o site
+${SITE_URL}
+
+Depois é só entrar com a sua conta Google.`;
+async function shareApp(){
+  if (isAndroidApp && typeof Android.share === 'function') return Android.share(shareText());
+  if (navigator.share){ try{ await navigator.share({title: 'Nossas Finanças', text: shareText()}); return; }catch(e){ if (e.name === 'AbortError') return; } }
+  copyShare();
+}
+async function copyShare(){
+  try{ await navigator.clipboard.writeText(shareText()); toast('Mensagem copiada. Agora é só colar na conversa.'); }
+  catch(e){ openSheet(`<h3>Copie a mensagem</h3><textarea readonly rows="12" style="width:100%">${esc(shareText())}</textarea><div class="actions"><button class="ghost" onclick="closeSheet()">Fechar</button></div>`); }
+}
+const shareWhats = () => { location.href = 'https://wa.me/?text=' + encodeURIComponent(shareText()); };
+function vShareCard(){
+  return `<div class="grp"><div>Mande o link para a ${esc(pname(cfg?.me === 'b' ? 'a' : 'b'))}. Ela instala o app no Android (ou abre o site no iPhone e no computador) e entra com a conta Google dela.</div>
+    <div class="actions"><button onclick="shareApp()">📤 Compartilhar</button><button class="ghost" onclick="shareWhats()">WhatsApp</button><button class="ghost" onclick="copyShare()">Copiar</button></div>
+    <div class="small mute" style="margin-top:6px">Só entram as contas Google liberadas no banco de dados (regras do Firebase). Para liberar uma conta nova, peça ao Claude.</div></div>`;
+}
 function goAjustes(k, el){ ajOpen.add(k); tab = 'ajustes'; closeSheet(); render(); setTimeout(() => (el && document.getElementById(el) || document.getElementById('aj_' + k))?.scrollIntoView({behavior: 'smooth'}), 60); }
 function grp(k, title, sub, body, warn){
   return `<details class="card aj" id="aj_${k}" ${ajOpen.has(k) || warn ? 'open' : ''}><summary onclick="ajTog('${k}',!this.parentNode.open)"><div><b>${title}</b>${warn ? ' <span class="bad">●</span>' : ''}<div class="small mute">${sub}</div></div></summary>${body}</details>`;
@@ -603,11 +691,10 @@ function vAjustes(){
     ${d.cards.map(c => `<div class="row" onclick="openCard('${c.id}')"><span><span class="dot ${c.owner}"></span>${esc(c.name)}</span><span class="small mute">fecha ${c.closingDay} · vence ${c.dueDay} ›</span></div>`).join('') || '<div class="empty">Nenhum cartão.</div>'}
     <div class="actions"><button onclick="openCard()">+ Cartão</button></div></div>`)
   + (isAndroidApp ? grp('auto', '📲 Automação deste celular', 'notificações dos bancos · lançamento automático · lembretes', vAndroidCard().replace(/^<div class="card">/, '<div class="grp">'), andWarn) : '')
-  + grp('ia', '🤖 IA', localStorage.getItem('geminiKey') ? 'chave do Gemini configurada' : 'sem chave (modo manual)', `<div class="grp"><h3 class="sub">🤖 IA: organizar prints e análise (opcional)</h3>
-    <div class="small mute">Sem chave: use "Organizar com IA" → copiar instruções → ChatGPT/Gemini → colar resposta. Com uma chave grátis do Gemini fica automático.</div>
-    <label>Chave do Gemini (Google AI Studio)</label>
-    <input type="password" autocomplete="off" placeholder="AIza..." value="${esc(localStorage.getItem('geminiKey') || '')}" onchange="this.value.trim()?localStorage.setItem('geminiKey',this.value.trim()):localStorage.removeItem('geminiKey');toast(this.value.trim()?'Chave salva neste aparelho':'Chave removida')">
-    <div class="small mute" style="margin-top:6px">Crie em <b>aistudio.google.com</b> → "Get API key". Fica salva só neste celular. No plano grátis o Google pode usar o conteúdo enviado para melhorar os serviços dele.</div>
+  + grp('share', '📤 Compartilhar o app', 'mandar o link de instalação', vShareCard())
+  + grp('ia', '🤖 IA', localStorage.getItem('geminiKey') ? 'chave do Gemini configurada' : 'sem chave · toque para ativar', `<div class="grp"><h3 class="sub">🤖 IA: organizar prints e análise (opcional)</h3>
+    <div class="small mute">Com uma chave grátis do Gemini fica automático. Sem chave: use "Organizar com IA" → copiar instruções → ChatGPT/Gemini → colar resposta.</div>
+    ${keyPanel()}
     <div class="actions"><button class="ghost sm" onclick="openAI()">Organizar prints</button><button class="ghost sm" onclick="openAnalysis()">Perguntar para a IA</button></div></div>`)
   + grp('learn', '🧠 O que o app aprendeu das notificações', learnSummary(), vLearnCard())
   + grp('look', '🎨 Aparência e 🔒 segurança', `tema ${({dark: 'escuro', light: 'claro', auto: 'do celular'})[th]} · bloqueio ${lockCfg().mode === 'off' ? 'desligado' : 'ligado'}`, `<div class="grp"><h3 class="sub">Aparência</h3>
@@ -1732,7 +1819,7 @@ function openAI(){
     <label>${key ? 'Ou manualmente (qualquer IA)' : 'Com qualquer IA grátis (ChatGPT, Gemini...)'}</label>
     <div class="note" style="margin-top:0">1. Toque em <b>Copiar instruções</b><br>2. No ChatGPT/Gemini, cole as instruções e mande os prints<br>3. Copie a resposta e toque em <b>Colar resposta da IA</b></div>
     <div class="actions"><button class="ghost" onclick="copyAIPrompt()">📋 Copiar instruções</button><button onclick="pasteAIAnswer()">📥 Colar resposta da IA</button></div>
-    ${key ? '' : '<div class="small mute" style="margin-top:10px">Quer automático? Em Ajustes → IA dá para colocar uma chave grátis do Gemini.</div>'}`);
+    ${key ? '' : '<div class="actions" style="margin-top:10px"><button class="ghost" onclick="openKeySetup()">🔑 Quer automático? Ativar a IA grátis</button></div>'}`);
 }
 async function copyText(t){
   try{ await navigator.clipboard.writeText(t); return true; }catch(e){}
@@ -1829,7 +1916,7 @@ async function geminiCall(contents, sys, tools){
   throw new Error(best ? best.msg : 'nenhum modelo do Gemini respondeu');
 }
 async function runGemini(files){
-  const key = localStorage.getItem('geminiKey'); if (!key) return toast('Configure a chave do Gemini em Ajustes');
+  const key = localStorage.getItem('geminiKey'); if (!key) return openKeySetup();
   openSheet(`<h3>🤖 Organizando ${files.length} print(s)…</h3><div class="empty" id="aiMsg">Preparando imagens</div>`);
   try{
     const imgs = []; for (const f of files) imgs.push(await shrinkImage(f));
@@ -1872,9 +1959,9 @@ Regras:
 - Não inclua saldo anterior, totais, limites, resumos, encargos futuros ou tabelas de taxas.`;
 async function importPdf(f){
   const key = localStorage.getItem('geminiKey');
-  if (!key) return openSheet(`<h3>📄 Fatura em PDF</h3><div class="note">Para ler PDF o app usa a IA do Gemini (grátis). Configure a chave em Ajustes → IA.</div>
+  if (!key) return openSheet(`<h3>📄 Fatura em PDF</h3><div class="note">Para ler PDF o app usa a IA do Gemini (grátis). Ative abaixo, leva um minuto.</div>${keyPanel()}
     <div class="small mute" style="margin-top:8px">Sem a chave: exporte a fatura em CSV no app do banco (o C6 tem) e importe o CSV.</div>
-    <div class="actions"><button class="ghost" onclick="closeSheet()">Fechar</button><button onclick="goAjustes('ia')">Configurar a IA</button></div>`);
+    <div class="actions"><button class="ghost" onclick="closeSheet()">Fechar</button></div>`);
   if (f.size > 15e6) return toast('PDF grande demais (máximo 15 MB)');
   openSheet(`<h3>📄 Lendo a fatura</h3><div id="pdfMsg" class="note">🤖 A IA está lendo ${esc(f.name)}… pode levar uns 20 segundos.</div>`);
   const b64 = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = no; r.readAsDataURL(f); });
@@ -2650,7 +2737,7 @@ function analysisBody(){
     <div id="aiChat"></div>
     <textarea id="aiQ" rows="2" placeholder="Pergunte ou conte um gasto. Ex: gastei 45 na padaria no Pix" style="margin-top:8px"></textarea>
     <div class="actions">${key ? `<button type="button" class="ghost" id="aiMic" aria-label="Falar" style="flex:0 0 auto" onclick="listen(this, t => { const q = $('#aiQ'); if (q) q.value = (q.value.trim() + ' ' + t).trim(); })">🎤</button><button id="aiAsk" onclick="askAI()">Perguntar</button>` : ''}<button class="ghost" onclick="copyAnalysis()">📋 Copiar para ${key ? 'outra IA' : 'o ChatGPT/Gemini'}</button></div>
-    <div class="small mute" style="margin-top:6px">${key ? 'Vai para o Gemini um resumo (totais, categorias e nomes de lojas) e, se a IA precisar, os lançamentos que ela consultar, que aparecem embaixo da resposta. Sempre sem os nomes de vocês e sem cartões.' : 'Sem chave do Gemini: copie e cole no ChatGPT ou Gemini. Com uma chave (Ajustes → IA) a resposta aparece aqui.'}</div>`;
+    <div class="small mute" style="margin-top:6px">${key ? 'Vai para o Gemini um resumo (totais, categorias e nomes de lojas) e, se a IA precisar, os lançamentos que ela consultar, que aparecem embaixo da resposta. Sempre sem os nomes de vocês e sem cartões.' : 'Sem chave do Gemini: copie e cole no ChatGPT ou Gemini. Com uma chave grátis a resposta aparece aqui.'}</div>${key ? '' : '<div class="actions"><button onclick="openKeySetup()">🔑 Ativar a IA grátis</button></div>'}`;
 }
 function openAnalysis(q, auto){
   closeSheet(); tab = 'planejar'; planMode = 'ia'; render(); scrollTo(0, 0);
