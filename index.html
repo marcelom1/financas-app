@@ -139,7 +139,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2027.01.01-4';
+const APP_VERSION = '2027.01.01-5';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -512,14 +512,15 @@ function txRow(p){
   const splitTxt = {prop:'proporcional', half:'meio a meio', a:'só ' + pname('a'), b:'só ' + pname('b')}[t.split];
   return `<div class="tx" onclick="openTx('${t.id}')"><div class="em">${c.icon}</div>
     <div class="mid"><div>${esc(t.desc || c.name)}${p.n > 1 ? ` <span class="small mute">${p.i}/${p.n}</span>` : ''}</div>
-    <div class="small mute"><span class="dot ${t.payer}"></span>${t.payer === 'both' ? `${esc(pname('a'))} ${brl(t.paidA || 0)} + ${esc(pname('b'))} ${brl(t.amount - (t.paidA || 0))}` : esc(pname(t.payer))} · ${card ? '💳 ' + esc(card.name) : esc(t.method || '')} · ${splitTxt}</div></div>
+    <div class="small mute"><span class="dot ${t.payer}"></span>${t.payer === 'both' ? `${esc(pname('a'))} ${brl(t.paidA || 0)} + ${esc(pname('b'))} ${brl(t.amount - (t.paidA || 0))}` : esc(pname(t.payer))} · ${card ? '💳 ' + esc(card.name) : esc(t.method || '')} · ${splitTxt}</div>
+    ${t.note ? `<div class="small" style="color:var(--mute);font-style:italic;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">📝 ${esc(t.note)}</div>` : ''}</div>
     <div style="text-align:right"><b>${brl(p.amount)}</b><div class="small mute">${fmtDate(t.date)}</div></div></div>`;
 }
 let fQ = '', fP = '', fC = '';
 function txList(){
   const q = fQ.toLowerCase();
   const ps = allParts().filter(p => p.ym === curYm && (!fP || p.tx.payer === fP || p.tx.payer === 'both') && (!fC || inCat(p.tx.category, fC)) &&
-    (!q || (p.tx.desc || '').toLowerCase().includes(q) || catOf(p.tx.category).name.toLowerCase().includes(q))).sort((x, y) => y.tx.date.localeCompare(x.tx.date));
+    (!q || (p.tx.desc || '').toLowerCase().includes(q) || (p.tx.note || '').toLowerCase().includes(q) || catOf(p.tx.category).name.toLowerCase().includes(q))).sort((x, y) => y.tx.date.localeCompare(x.tx.date));
   const tot = ps.reduce((s, p) => s + p.amount, 0);
   return `<div class="row" style="padding-top:0"><span class="small mute">${ps.length} lançamento(s)</span><b>${brl(tot)}</b></div>` +
     (ps.length ? ps.map(txRow).join('') : `<div class="empty">${fQ || fP || fC ? 'Nada encontrado.' : 'Nada lançado neste mês. Toque no + para começar.'}</div>`);
@@ -533,7 +534,7 @@ function vExtrato(){
   if (extrMode === 'faturas') return tabs + vCartoes();
   const st = D().settlements.filter(s => ymOf(s.date) === curYm);
   return tabs + monthNav() + `<div class="card"><div class="row" style="padding:0 0 8px"><h2 style="margin:0">Lançamentos</h2></div>
-    <input id="fq" placeholder="🔎 Buscar descrição ou categoria" value="${esc(fQ)}" oninput="fQ=this.value;$('#txList').innerHTML=txList()" style="margin-bottom:8px">
+    <input id="fq" placeholder="🔎 Buscar descrição, observação ou categoria" value="${esc(fQ)}" oninput="fQ=this.value;$('#txList').innerHTML=txList()" style="margin-bottom:8px">
     <div class="seg" style="margin-bottom:8px">${[['', 'Todos'], ['a', esc(pname('a'))], ['b', esc(pname('b'))]].map(([v, l]) => `<button class="chip ${fP === v ? 'on' : ''}" onclick="setFP('${v}')">${l}</button>`).join('')}</div>
     <select onchange="fC=this.value;render()" style="margin-bottom:8px">${catOptions(fC, 'Todas as categorias')}</select>
     ${fC ? (() => { const r = limitNodes(curYm).find(x => x.id === fC); return r ? `<div style="margin-bottom:8px">${catRow({...r, subs: []}, monthPace(curYm)).replace(/onclick="[^"]*"/, '')}</div>` : ''; })() : ''}
@@ -886,6 +887,7 @@ function openTx(id, preset){
     ${preset?._raw ? `<details style="margin:0 0 10px"><summary class="small mute" style="cursor:pointer">Ver notificação original</summary><div class="note" style="white-space:pre-wrap;margin-top:6px">${esc(preset._raw)}</div></details>` : ''}
     <input class="money" id="f_amount" inputmode="decimal" placeholder="R$ 0,00" value="${centsToInput(t.amount)}">
     <label>Descrição</label><input id="f_desc" list="descs" value="${esc(t.desc || '')}" placeholder="ex: Mercado do mês" autocomplete="off">
+    <label>Observação <span class="small mute" style="text-transform:none;font-weight:400">(opcional)</span></label><textarea id="f_note" rows="2" maxlength="500" placeholder="ex: presente de aniversário da mãe, dividir depois…">${esc(t.note || '')}</textarea>
     <datalist id="descs">${[...new Set(D().tx.slice().sort((x, y) => y.date.localeCompare(x.date)).map(x => x.desc).filter(Boolean))].slice(0, 60).map(x => `<option value="${esc(x)}">`).join('')}</datalist>
     <label>Categoria</label>${catChips('cat', t.category)}
     <label>Quem pagou?</label>${seg('payer', [...whoOpts(), ['both', 'Os dois']], t.payer)}
@@ -942,8 +944,8 @@ function saveTx(id){
   const fromNotif = !id && window._notifId ? notifPending().find(x => x.id === window._notifId) : null;   // veio de uma notificação
   const notifAt = fromNotif?.time, notifApp = fromNotif?.app;
   if (payer === 'both' && !(paidA > 0 && paidA < amount)) return toast(`Informe quanto ${pname('a')} pagou (entre zero e o total)`);
-  const newId = id || uid();
-  dispatch('tx', {...old, id: newId, amount, desc: $('#f_desc').value.trim(), category: val('cat'), payer, paidA, split: val('split'),
+  const newId = id || uid(), note = ($('#f_note')?.value || '').trim();
+  dispatch('tx', {...old, ...(note || old.note ? {note: note || null} : {}), id: newId, amount, desc: $('#f_desc').value.trim(), category: val('cat'), payer, paidA, split: val('split'),
     date: $('#f_date').value || today(), method: isCard ? 'Cartão' : m, card: isCard ? m.slice(5) : null, installments: isCard ? Number($('#f_inst').value) : 1, ...(fixedYm && old.fixedId ? {fixedYm} : {}), ...(notifAt ? {notifAt, ...(notifApp ? {notifApp} : {})} : {})});
   if (!id && window._notifId){ removeNotif(window._notifId); window._notifId = null; }
   closeSheet();
