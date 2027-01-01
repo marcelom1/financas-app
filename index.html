@@ -139,7 +139,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2027.01.01-5';
+const APP_VERSION = '2027.01.01-6';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -324,6 +324,14 @@ function extrasFor(person, ym){ return extrasList().filter(x => x.person === per
 const totalIncome = (person, ym) => incomeFor(person, ym) + extrasFor(person, ym);
 const extrasInRatio = () => !!(D().settings || {}).extrasInRatio;
 function ratioA(ym){ const f = extrasInRatio() ? totalIncome : incomeFor; const a = f('a', ym), b = f('b', ym); return a + b ? a / (a + b) : .5; }
+/* "Da casa, sem dividir": conta como gasto da casa (limites, Casa), mas fica por conta de quem pagou:
+   não entra no acerto e não desconta do livre de ninguém. Pago pelos dois: cada um fica com o que pagou. */
+function ownShares(tx, amount){
+  if (tx.payer === 'b') return {a: 0, b: amount};
+  if (tx.payer === 'both' && tx.amount){ const a = Math.round(amount * Math.min(tx.paidA || 0, tx.amount) / tx.amount); return {a, b: amount - a}; }
+  return {a: amount, b: 0};
+}
+const isHouseSplit = sp => sp === 'prop' || sp === 'half' || sp === 'own';
 function shares(split, ym, amount){
   if (split === 'a') return {a: amount, b: 0};
   if (split === 'b') return {a: 0, b: amount};
@@ -349,7 +357,7 @@ function parts(tx, mode = monthView){
   const n = Math.max(1, tx.installments || 1), each = Math.floor(tx.amount / n), rest = tx.amount - each * n;
   return Array.from({length: n}, (_, i) => {
     const amount = each + (i === 0 ? rest : 0), ym = addMonths(start, i);
-    return {tx, i: i + 1, n, ym, amount, ...shares(tx.split, ym, amount)};
+    return {tx, i: i + 1, n, ym, amount, ...(tx.split === 'own' ? ownShares(tx, amount) : shares(tx.split, ym, amount))};
   });
 }
 const allParts = mode => D().tx.flatMap(t => parts(t, mode));
@@ -509,7 +517,7 @@ function vCommitted(ym){
 
 function txRow(p){
   const t = p.tx, c = catOf(t.category), card = t.card && D().cards.find(x => x.id === t.card);
-  const splitTxt = {prop:'proporcional', half:'meio a meio', a:'só ' + pname('a'), b:'só ' + pname('b')}[t.split];
+  const splitTxt = {prop:'proporcional', half:'meio a meio', own:'casa, sem dividir', a:'só ' + pname('a'), b:'só ' + pname('b')}[t.split];
   return `<div class="tx" onclick="openTx('${t.id}')"><div class="em">${c.icon}</div>
     <div class="mid"><div>${esc(t.desc || c.name)}${p.n > 1 ? ` <span class="small mute">${p.i}/${p.n}</span>` : ''}</div>
     <div class="small mute"><span class="dot ${t.payer}"></span>${t.payer === 'both' ? `${esc(pname('a'))} ${brl(t.paidA || 0)} + ${esc(pname('b'))} ${brl(t.amount - (t.paidA || 0))}` : esc(pname(t.payer))} · ${card ? '💳 ' + esc(card.name) : esc(t.method || '')} · ${splitTxt}</div>
@@ -854,7 +862,7 @@ function setChip(name, v){
   const el = document.querySelector(`[data-name="${name}"] .chip[data-v="${v}"]`); if (el) pick(el);
 }
 const val = name => { const sub = document.querySelector(`[data-name="${name}_sub"] .chip.on`)?.dataset.v; return sub || document.querySelector(`[data-name="${name}"] .chip.on`)?.dataset.v; };
-const splitOpts = () => [['prop','Proporcional'],['half','Meio a meio'],['a','Só ' + esc(pname('a'))],['b','Só ' + esc(pname('b'))]];
+const splitOpts = () => [['prop','Proporcional'],['half','Meio a meio'],['own','🏠 Casa, sem dividir'],['a','Só ' + esc(pname('a'))],['b','Só ' + esc(pname('b'))]];
 const whoOpts = () => [['a', esc(pname('a'))], ['b', esc(pname('b'))]];
 
 function methodChips(payer, cur){
@@ -909,6 +917,10 @@ function openTx(id, preset){
     $('#bothBox').style.display = payer === 'both' ? '' : 'none';
     const pa = payer === 'both' ? Math.min(Math.max(parseMoney($('#f_paidA').value) || 0, 0), amt) : payer === 'a' ? amt : 0;
     if (payer === 'both') $('#paidBHint').innerHTML = amt ? `${esc(pname('b'))} pagou o resto: <b>${brl(amt - pa)}</b>` : '';
+    if (val('split') === 'own'){
+      $('#splitHint').innerHTML = amt ? `🏠 Conta como gasto da casa, por conta de ${payer === 'both' ? 'quem pagou cada parte' : esc(pname(payer))}. Não entra no acerto nem no livre.` : 'Digite o valor para ver a divisão.';
+      return;
+    }
     const owe = pa - s.a;                                                            // >0: B deve para A
     $('#splitHint').innerHTML = amt ? `${esc(pname('a'))}: <b>${brl(s.a)}</b> · ${esc(pname('b'))}: <b>${brl(s.b)}</b>` +
       (owe > 0 ? ` → ${esc(pname('b'))} fica devendo ${brl(owe)} para ${esc(pname('a'))}` : owe < 0 ? ` → ${esc(pname('a'))} fica devendo ${brl(-owe)} para ${esc(pname('b'))}` : payer === 'both' ? ' → ninguém fica devendo' : '') : 'Digite o valor para ver a divisão.';
@@ -2258,7 +2270,7 @@ function vSimple(ym){
   const paid = new Set(d.tx.filter(t => t.fixedId && t.fixedYm === ym).map(t => t.fixedId));
   const fx = d.fixed.filter(f => f.active !== false && f.start <= ym), fxPend = fx.filter(f => !paid.has(f.id));
   // casa: gastos divididos (não fixos) × soma dos limites
-  const ps = allParts().filter(p => p.ym === ym && !p.tx.fixedId && (p.tx.split === 'prop' || p.tx.split === 'half'));
+  const ps = allParts().filter(p => p.ym === ym && !p.tx.fixedId && isHouseSplit(p.tx.split));
   const casa = ps.reduce((a, p) => a + p.amount, 0), rows = budgetRows(ym).filter(r => r.limit), casaLim = rows.reduce((a, r) => a + r.limit, 0);
   const cp = casaLim ? casa / casaLim : 0, pace = monthPace(ym);
   // livre
@@ -2308,7 +2320,7 @@ function forecast(ym){
   };
   const lim = budgetRows(ym).filter(r => r.limit);
   const cats = lim.filter(r => !r.fund && !isFund(r.id)).map(r => ({id: r.id, label: catOf(r.id).icon + ' ' + esc(catOf(r.id).name), ...proj(p => inCat(p.tx.category, r.id), r.limit)}));
-  const casa = {label: '🏠 Casa (variáveis)', ...proj(p => p.tx.split === 'prop' || p.tx.split === 'half', lim.reduce((a, r) => a + r.limit, 0))};
+  const casa = {label: '🏠 Casa (variáveis)', ...proj(p => isHouseSplit(p.tx.split), lim.reduce((a, r) => a + r.limit, 0))};
   const livre = ['a', 'b'].filter(k => allowance()[k]).map(k => ({k, label: `<span class="dot ${k}"></span>Livre de ${esc(pname(k))}`, ...proj(p => p.tx.split === k, allowance()[k])}));
   return {dnow, days, casa, livre, cats};
 }
@@ -2402,7 +2414,7 @@ function finSummary(){
     const ps = allParts().filter(p => p.ym === m); if (!ps.length && m !== ym) return;
     const s = f => brlAI(ps.filter(f).reduce((a, p) => a + p.amount, 0));
     const sav = d.savings.filter(x => ymOf(x.date) === m).reduce((a, x) => a + x.amount, 0);
-    L.push(`- ${monthName(m)}${m === ym ? ' (em andamento)' : ''}: ${s(() => true)} | ${s(p => !p.tx.fixedId && (p.tx.split === 'prop' || p.tx.split === 'half'))} | ${s(p => !p.tx.fixedId && p.tx.split === 'a')} | ${s(p => !p.tx.fixedId && p.tx.split === 'b')} | ${s(p => !!p.tx.fixedId)} | ${brlAI(sav)}`);
+    L.push(`- ${monthName(m)}${m === ym ? ' (em andamento)' : ''}: ${s(() => true)} | ${s(p => !p.tx.fixedId && isHouseSplit(p.tx.split))} | ${s(p => !p.tx.fixedId && p.tx.split === 'a')} | ${s(p => !p.tx.fixedId && p.tx.split === 'b')} | ${s(p => !!p.tx.fixedId)} | ${brlAI(sav)}`);
   });
   L.push('\nPor categoria, últimos 3 meses:');
   const last3 = months.slice(-3), cs = {};
@@ -2526,7 +2538,7 @@ const AI_FNS = {
       const ym = p.ym, f = ym === now && fc && fc.dnow >= 3 ? fc : null, o = {mes: ym, parcela: R(p.amount)};
       if (who === 'casal'){
         const rows = budgetRows(ym).filter(r => r.limit), lim = rows.reduce((s, r) => s + r.limit, 0);
-        const spent = all.filter(x => x.ym === ym && !x.tx.fixedId && (x.tx.split === 'prop' || x.tx.split === 'half')).reduce((s, x) => s + x.amount, 0);
+        const spent = all.filter(x => x.ym === ym && !x.tx.fixedId && isHouseSplit(x.tx.split)).reduce((s, x) => s + x.amount, 0);
         Object.assign(o, {parte_pessoa_1: R(p.a), parte_pessoa_2: R(p.b)});
         if (lim) o.casa_variaveis = effect('soma dos limites da casa', ym, lim, spent, p.amount, f?.casa.projected);
       } else {
