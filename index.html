@@ -139,7 +139,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2027.01.01-3';
+const APP_VERSION = '2027.01.01-4';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -360,6 +360,40 @@ function balance(){
   for (const s of D().settlements) bal += s.from === 'a' ? s.amount : -s.amount;
   return bal;
 }
+/* De onde vem o acerto: cada lançamento soma (o que o Marcelo pagou − a parte do Marcelo); os acertos registrados descontam.
+   Resultado > 0: a Gabriele deve ao Marcelo; < 0: o Marcelo deve à Gabriele. */
+function balanceRows(){
+  const now = ymOf(today()), from = (D().settings || {}).trackFrom || '0000-00', rows = [];
+  for (const p of allParts('fatura')) if (p.ym <= now && p.ym >= from){ const pb = paidBy(p), imp = pb.a - p.a; if (imp) rows.push({kind: 'tx', p, ym: p.ym, imp, pa: pb.a, pbB: pb.b}); }
+  for (const s of D().settlements) rows.push({kind: 'settle', s, ym: ymOf(s.date), imp: s.from === 'a' ? s.amount : -s.amount});
+  return {rows, from, now};
+}
+let balMonth = null;
+function openBalanceDetail(ym){
+  const {rows, from, now} = balanceRows(), total = rows.reduce((a, r) => a + r.imp, 0), A = esc(pname('a')), B = esc(pname('b'));
+  const who = v => v > 0 ? `${B} deve ${brl(v)} para ${A}` : v < 0 ? `${A} deve ${brl(-v)} para ${B}` : 'ninguém deve';
+  const sign = v => `<b class="${v > 0 ? 'b' : v < 0 ? 'a' : ''}" style="white-space:nowrap">${v > 0 ? '+' : v < 0 ? '−' : ''}${brl(Math.abs(v))}</b>`;
+  const months = [...new Set(rows.map(r => r.ym))].sort().reverse();
+  if (ym !== undefined) balMonth = ym;
+  const sel = balMonth && months.includes(balMonth) ? balMonth : months[0];
+  const mRows = rows.filter(r => r.ym === sel).sort((x, y) => Math.abs(y.imp) - Math.abs(x.imp));
+  const line = r => r.kind === 'settle'
+    ? `<div class="row"><div style="min-width:0"><div>⚖️ Acerto: ${esc(pname(r.s.from))} pagou ${esc(pname(r.s.from === 'a' ? 'b' : 'a'))}</div><div class="small mute">${fmtDate(r.s.date)} · ${brl(r.s.amount)}</div></div>${sign(r.imp)}</div>`
+    : (() => { const t = r.p.tx, paid = t.payer === 'both' ? `${A} ${brl(r.pa)} + ${B} ${brl(r.pbB)}` : `pago por ${esc(pname(t.payer))}`;
+        return `<div class="row" onclick="closeSheet();openTx('${t.id}')" style="cursor:pointer"><div style="min-width:0"><div>${catOf(t.category).icon} ${esc(t.desc || catOf(t.category).name)}${r.p.n > 1 ? ` <span class="small mute">${r.p.i}/${r.p.n}</span>` : ''}</div>
+          <div class="small mute">${fmtDate(t.date)} · ${brl(r.p.amount)} · ${paid} · ${esc(splitLabel(t.split))} (${A} ${brl(r.p.a)} / ${B} ${brl(r.p.b)})</div></div>${sign(r.imp)}</div>`; })();
+  openSheet(`<h3>🔍 Como o acerto é calculado</h3>
+    <div class="note">Hoje: <b>${who(total)}</b>.</div>
+    <div class="small mute" style="margin:8px 0">Em cada gasto, o app compara <b>quanto ${A} pagou</b> com <b>a parte de ${A}</b> (pela divisão escolhida: proporcional, meio a meio ou só de um). A diferença fica para acertar. Os acertos que vocês registram descontam. Conta ${/^\d{4}-\d{2}$/.test(from) && from > '0000-00' ? 'a partir de ' + monthName(from).toLowerCase() : 'desde o primeiro lançamento'} e só até o mês atual (parcelas futuras entram quando chegar o mês da fatura).</div>
+    <div class="small mute" style="margin-bottom:4px"><b class="b">+</b> aumenta o que ${B} deve · <b class="a">−</b> diminui (ou faz ${A} dever)</div>
+    <label>Por mês</label>
+    ${months.map(m => { const v = rows.filter(r => r.ym === m).reduce((a, r) => a + r.imp, 0), n = rows.filter(r => r.ym === m).length;
+      return `<div class="row" onclick="openBalanceDetail('${m}')" style="cursor:pointer;${m === sel ? 'background:color-mix(in srgb, var(--pri) 14%, transparent);border-radius:10px' : ''}"><div><div>${monthName(m)}</div><div class="small mute">${n} item(ns)</div></div>${sign(v)}</div>`; }).join('') || '<div class="empty">Nada para acertar ainda.</div>'}
+    <div class="row" style="border-top:2px solid var(--line)"><b>Total</b>${sign(total)}</div>
+    ${sel ? `<label>O que pesou em ${monthName(sel).toLowerCase()}</label>${mRows.map(line).join('')}
+      <div class="small mute" style="margin-top:4px">Toque num gasto para abrir e corrigir quem pagou ou a divisão, se estiver errado.</div>` : ''}
+    <div class="actions"><button class="ghost" onclick="closeSheet()">Fechar</button></div>`);
+}
 /* subcategorias: uma categoria com "parent" fica dentro de outra (só 1 nível) */
 const catById = id => D().categories.find(c => c.id === id);
 const topCat = id => { const c = catById(id); return c && c.parent && catById(c.parent) ? c.parent : id; };
@@ -428,7 +462,8 @@ function vHome(){
   </div>` : ''}
   <div class="card"><div class="row" style="padding:0"><div><div class="small mute">⚖️ Acerto entre vocês</div>
     <div>${bal === 0 ? '<span class="ok">Ninguém deve nada 🎉</span>' : `<b class="${bal > 0 ? 'b' : 'a'}">${esc(pname(bal > 0 ? 'b' : 'a'))}</b> deve <b>${brl(Math.abs(bal))}</b> para ${esc(pname(bal > 0 ? 'a' : 'b'))}`}</div></div>
-    ${bal ? `<button class="sm" onclick="openSettle(${Math.abs(bal)}, '${bal > 0 ? 'b' : 'a'}')">Acertar</button>` : ''}</div></div>
+    ${bal ? `<button class="sm" onclick="openSettle(${Math.abs(bal)}, '${bal > 0 ? 'b' : 'a'}')">Acertar</button>` : ''}</div>
+    <div style="margin-top:6px"><a href="#" class="small" style="color:var(--pri)" onclick="openBalanceDetail();return false">🔍 Ver como chegou nesse valor ›</a></div></div>
   ${unclassified().length ? `<div class="card"><div class="row" style="padding:0"><span>🏷️ ${unclassified().length} estabelecimento(s) sem categoria</span><button class="sm" onclick="mQ='';openMerchants()">Classificar</button></div></div>` : ''}
   <div class="actions" style="margin:0 0 12px"><button class="ghost" onclick="tab='planejar';planMode='mes';render();scrollTo(0,0)">🎯 Categorias, previsão e resumo do mês ›</button></div>`;
 }
