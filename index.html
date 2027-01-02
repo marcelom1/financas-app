@@ -139,7 +139,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2027.01.02-2';
+const APP_VERSION = '2027.01.02-3';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1103,7 +1103,10 @@ function saveFixed(id){
   closeSheet(); toast('Despesa fixa salva');
 }
 
-function openCard(id){
+let cardPast = 1;                                           // quantos meses para trás mostrar nos fechamentos
+function openCard(id, past){
+  cardPast = past || (id && window._cardOpen === id ? cardPast : 1); window._cardOpen = id;
+  const keepTop = past ? $('#sheetBody')?.scrollTop : null;
   const c = id ? D().cards.find(x => x.id === id) : {owner: cfg.me || 'a', closingDay: 1, dueDay: 10};
   openSheet(`<h3>${id ? 'Editar' : 'Novo'} cartão</h3>
     <label>Nome</label><input id="c_name" value="${esc(c.name || '')}" placeholder="ex: Nubank">
@@ -1113,12 +1116,14 @@ function openCard(id){
     <div class="grid2"><div><label>Dia que fecha</label><input id="c_close" type="number" min="1" max="31" value="${c.closingDay}"></div>
     <div><label>Dia que vence</label><input id="c_due" type="number" min="1" max="31" value="${c.dueDay}"></div></div>
     <div class="note">Compras feitas a partir do dia do fechamento vão para a fatura seguinte. Cada fatura aparece no mês em que <b>vence</b>.</div>
-    ${id ? (() => { const now = ymOf(today()), ms = [-1, 0, 1, 2, 3].map(k => addMonths(now, k));
+    ${id ? (() => { const now = ymOf(today()), ms = Array.from({length: cardPast + 4}, (_, k) => addMonths(now, k - cardPast));
       return `<label>Fechamento de cada fatura</label><div class="small mute" style="margin-bottom:6px">Quando a operadora adianta ou atrasa o fechamento, mude só a fatura daquele mês. O app também ajusta sozinho quando chega a notificação "sua fatura fechou" ou quando você importa a fatura.</div>
         ${ms.map(m => { const v = closeDate(c, m), custom = !!(c.closings || {})[m];
           return `<div class="row"><div><div>Vence em ${monthName(m).toLowerCase()}</div><div class="small ${custom ? 'warn' : 'mute'}">${custom ? 'mudado (padrão: dia ' + Number(defaultClose(c, m).slice(8)) + ')' : 'dia padrão'}</div></div>
-            <span style="display:flex;gap:6px;align-items:center"><input type="date" value="${v}" style="width:auto;padding:6px 8px" onchange="setCardClose('${id}', '${m}', this.value) && (toast('Fechamento ajustado'), openCard('${id}'))">${custom ? `<button class="ghost sm" onclick="setCardClose('${id}', '${m}', defaultClose(D().cards.find(x=>x.id==='${id}'), '${m}')); openCard('${id}')">↺</button>` : ''}</span></div>`; }).join('')}`; })() : ''}
+            <span style="display:flex;gap:6px;align-items:center"><input type="date" value="${v}" style="width:auto;padding:6px 8px" onchange="setCardClose('${id}', '${m}', this.value) && (toast('Fechamento ajustado'), openCard('${id}', cardPast))">${custom ? `<button class="ghost sm" onclick="setCardClose('${id}', '${m}', defaultClose(D().cards.find(x=>x.id==='${id}'), '${m}')); openCard('${id}', cardPast)">↺</button>` : ''}</span></div>`; }).join('')}
+        <div class="actions" style="margin-top:6px">${cardPast < 36 ? `<button class="ghost sm" onclick="openCard('${id}', cardPast + 6)">↑ Ver 6 meses mais antigos</button>` : ''}${cardPast > 1 ? `<button class="ghost sm" onclick="openCard('${id}', 1)">Só os recentes</button>` : ''}</div>`; })() : ''}
     <div class="actions">${id ? `<button class="danger" onclick="ask(D().tx.some(t => t.card === '${id}') ? 'Este cartão tem compras lançadas. Elas continuam, mas deixam de aparecer na fatura. Apagar mesmo assim?' : 'Apagar o cartão?').then(ok=>{if(ok){dispatch('delCard',{id:'${id}'});closeSheet()}})">Apagar</button>` : ''}<button onclick="saveCard('${id || ''}')">Salvar</button></div>`);
+  if (keepTop != null) requestAnimationFrame(() => { const b = $('#sheetBody'); if (b) b.scrollTop = keepTop; });
 }
 function saveCard(id){
   const name = $('#c_name').value.trim(); if (!name) return toast('Dê um nome ao cartão');
