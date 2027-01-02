@@ -139,7 +139,7 @@ window.addEventListener('error', ev => {
 <script>
 /* ================= utilidades ================= */
 const BG = new URLSearchParams(location.search).get('bg') === '1';   // rodando escondido pelo app Android
-const APP_VERSION = '2027.01.01-6';
+const APP_VERSION = '2027.01.02-2';
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -343,14 +343,40 @@ function shares(split, ym, amount){
    Escolha de visualização deste celular. Acerto, faturas e lembretes usam sempre 'fatura'. */
 let monthView = localStorage.getItem('monthView') === 'compra' ? 'compra' : 'fatura';
 function setMonthView(v){ monthView = v; try{ localStorage.setItem('monthView', v); }catch(e){} render(); toast(v === 'compra' ? 'Contando pelo dia da compra' : 'Contando pelo vencimento da fatura'); }
+/* Fechamento do cartão: o dia padrão pode mudar de um mês para outro (a operadora adianta ou atrasa).
+   card.closings = {"AAAA-MM" (mês em que a fatura vence): "AAAA-MM-DD" (dia em que ela fechou de verdade)}.
+   Uma compra vai para a fatura M quando: fechamento(M-1) <= data < fechamento(M). */
+const pad2 = n => String(n).padStart(2, '0');
+const addDays = (iso, n) => { const d = new Date(iso + 'T12:00:00'); d.setDate(d.getDate() + n); return d.toLocaleDateString('sv-SE'); };
+function defaultClose(card, dueYm){
+  const m = Number(card.dueDay) <= Number(card.closingDay) ? addMonths(dueYm, -1) : dueYm;   // fecha no mês anterior ao vencimento?
+  const [y, mm] = m.split('-').map(Number), last = new Date(y, mm, 0).getDate();
+  return `${m}-${pad2(Math.min(Number(card.closingDay) || 1, last))}`;
+}
+const closeDate = (card, dueYm) => (card.closings || {})[dueYm] || defaultClose(card, dueYm);
+function invoiceYm(card, date){
+  let m = ymOf(date);
+  if (Number(date.slice(8)) >= Number(card.closingDay)) m = addMonths(m, 1);
+  if (Number(card.dueDay) <= Number(card.closingDay)) m = addMonths(m, 1);                   // palpite pelo dia padrão
+  for (let k = 0; k < 3; k++){                                                             // ajusta pelos fechamentos de verdade
+    if (date >= closeDate(card, m)) m = addMonths(m, 1);
+    else if (date < closeDate(card, addMonths(m, -1))) m = addMonths(m, -1);
+    else break;
+  }
+  return m;
+}
+function setCardClose(cardId, dueYm, date){
+  const c = D().cards.find(x => x.id === cardId); if (!c || !/^\d{4}-\d{2}-\d{2}$/.test(date || '')) return false;
+  const cl = {...(c.closings || {})};
+  if (date === defaultClose(c, dueYm)) delete cl[dueYm]; else cl[dueYm] = date;
+  if (JSON.stringify(cl) === JSON.stringify(c.closings || {})) return false;
+  dispatch('card', {...c, closings: cl}); return true;
+}
 function parts(tx, mode = monthView){
   const card = tx.card && D().cards.find(c => c.id === tx.card);
   const bought = ymOf(tx.date);
   let start = bought;
-  if (card){
-    if (Number(tx.date.slice(8)) >= Number(card.closingDay)) start = addMonths(start, 1);   // passou do fechamento: próxima fatura
-    if (Number(card.dueDay) <= Number(card.closingDay)) start = addMonths(start, 1);        // vence no mês seguinte ao fechamento
-  }
+  if (card) start = invoiceYm(card, tx.date);
   const shift = monthsBetween(bought, start);                                                // meses entre a compra e a 1ª fatura
   if (tx.startYm) start = tx.startYm;   // importado da fatura: mês exato da 1ª parcela
   if (mode === 'compra') start = addMonths(start, -shift);
@@ -561,7 +587,7 @@ function vCartoes(){
     const fut = all.filter(p => p.tx.card === c.id && p.ym > curYm).reduce((s, p) => s + p.amount, 0);
     return `<div class="card"><h2><span class="dot ${c.owner}"></span>${esc(c.name)} · ${esc(pname(c.owner))}</h2>
       <div class="row"><span>Fatura que vence dia ${c.dueDay}</span><span class="big">${brl(tot)}</span></div>
-      <div class="small mute">Fecha dia ${c.closingDay} · parcelas futuras: ${brl(fut)}</div>
+      <div class="small mute">${closeDate(c, curYm) >= today() ? 'Fecha' : 'Fechou'} ${fmtDate(closeDate(c, curYm))}${(c.closings || {})[curYm] ? ' ✎' : ''} · parcelas futuras: ${brl(fut)}</div>
       ${ps.length ? '<div style="margin-top:8px">' + ps.sort((x, y) => y.tx.date.localeCompare(x.tx.date)).map(txRow).join('') + '</div>' : ''}</div>`;
   }).join('') + `<div class="actions" style="margin-bottom:12px"><button class="ghost" onclick="pickImport()">📄 Importar fatura (CSV ou PDF)</button><button class="ghost" onclick="openCard()">+ Cartão</button></div>`;
 }
@@ -1087,11 +1113,17 @@ function openCard(id){
     <div class="grid2"><div><label>Dia que fecha</label><input id="c_close" type="number" min="1" max="31" value="${c.closingDay}"></div>
     <div><label>Dia que vence</label><input id="c_due" type="number" min="1" max="31" value="${c.dueDay}"></div></div>
     <div class="note">Compras feitas a partir do dia do fechamento vão para a fatura seguinte. Cada fatura aparece no mês em que <b>vence</b>.</div>
+    ${id ? (() => { const now = ymOf(today()), ms = [-1, 0, 1, 2, 3].map(k => addMonths(now, k));
+      return `<label>Fechamento de cada fatura</label><div class="small mute" style="margin-bottom:6px">Quando a operadora adianta ou atrasa o fechamento, mude só a fatura daquele mês. O app também ajusta sozinho quando chega a notificação "sua fatura fechou" ou quando você importa a fatura.</div>
+        ${ms.map(m => { const v = closeDate(c, m), custom = !!(c.closings || {})[m];
+          return `<div class="row"><div><div>Vence em ${monthName(m).toLowerCase()}</div><div class="small ${custom ? 'warn' : 'mute'}">${custom ? 'mudado (padrão: dia ' + Number(defaultClose(c, m).slice(8)) + ')' : 'dia padrão'}</div></div>
+            <span style="display:flex;gap:6px;align-items:center"><input type="date" value="${v}" style="width:auto;padding:6px 8px" onchange="setCardClose('${id}', '${m}', this.value) && (toast('Fechamento ajustado'), openCard('${id}'))">${custom ? `<button class="ghost sm" onclick="setCardClose('${id}', '${m}', defaultClose(D().cards.find(x=>x.id==='${id}'), '${m}')); openCard('${id}')">↺</button>` : ''}</span></div>`; }).join('')}`; })() : ''}
     <div class="actions">${id ? `<button class="danger" onclick="ask(D().tx.some(t => t.card === '${id}') ? 'Este cartão tem compras lançadas. Elas continuam, mas deixam de aparecer na fatura. Apagar mesmo assim?' : 'Apagar o cartão?').then(ok=>{if(ok){dispatch('delCard',{id:'${id}'});closeSheet()}})">Apagar</button>` : ''}<button onclick="saveCard('${id || ''}')">Salvar</button></div>`);
 }
 function saveCard(id){
   const name = $('#c_name').value.trim(); if (!name) return toast('Dê um nome ao cartão');
-  dispatch('card', {id: id || uid(), name, owner: val('cowner'), last4: ($('#c_last4').value.match(/\d{4}/) || [''])[0], closingDay: Number($('#c_close').value) || 1, dueDay: Number($('#c_due').value) || 10});
+  const old = id ? D().cards.find(x => x.id === id) || {} : {};
+  dispatch('card', {...old, id: id || uid(), name, owner: val('cowner'), last4: ($('#c_last4').value.match(/\d{4}/) || [''])[0], closingDay: Number($('#c_close').value) || 1, dueDay: Number($('#c_due').value) || 10});
   closeSheet(); toast('Cartão salvo');
 }
 
@@ -1503,6 +1535,13 @@ function selfTransfers(bg){
   learnedNotifs(bg);
   const all = notifPending().map(it => ({it, p: parseNotif(it.text, it.app)})).filter(x => !x.it.kept);
   const bills = all.filter(x => x.p.bill || x.p.promo);
+  for (const x of bills.filter(x => x.p.bill && x.p.card && /fech(ou|ad)/i.test(x.it.text))){
+    const c = D().cards.find(k => k.id === x.p.card); if (!c) continue;
+    const nd = new Date(x.it.time).toLocaleDateString('sv-SE'), Y = nd.slice(0, 4);
+    const dm = [...x.it.text.matchAll(/(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?/g)].map(m => `${m[3] ? (m[3].length === 2 ? '20' + m[3] : m[3]) : Y}-${pad2(m[2])}-${pad2(m[1])}`).filter(d => d > nd).sort()[0];
+    const dueYm = dm ? ymOf(dm) : invoiceYm(c, addDays(nd, -1));
+    if (closeDate(c, dueYm) > nd) setCardClose(c.id, dueYm, nd);      // fechou antes do dia de sempre
+  }
   if (bills.length){
     keepIgnored(bills.map(x => ({...x.it, reason: x.p.bill ? 'bill' : 'promo'}))); bills.forEach(x => removeNotif(x.it.id));
     if (!bg) toast(bills.every(x => x.p.promo) ? '📣 Propaganda do banco ignorada' : '🧾 Aviso de fatura ignorado (não é compra)', {label: 'Ver', fn: () => { tab = 'extrato'; extrMode = 'inbox'; render(); }});
@@ -1662,7 +1701,7 @@ function readImport(name, text, opts = {}){
   const fm = String(name || '').match(/(\d{4})-(\d{2})-(\d{2})/);
   const lastSingle = items.filter(x => x.n === 1 && x.amt > 0).map(x => x.date).sort().pop() || today();
   const ai = /^ia\b/i.test(name || '');
-  window._imp = {name, ai, items, ym: fm ? `${fm[1]}-${fm[2]}` : addMonths(ymOf(lastSingle), Number(lastSingle.slice(8)) <= 7 ? 0 : 1), due: fm ? +fm[3] : 10,
+  window._imp = {name, ai, items, close: opts.close, ym: fm ? `${fm[1]}-${fm[2]}` : addMonths(ymOf(lastSingle), Number(lastSingle.slice(8)) <= 7 ? 0 : 1), due: fm ? +fm[3] : 10,
     cardMap: {}, split: 'auto', sel: {}, cats: {}};
   const fins = [...new Set(items.map(x => x.fin).filter(Boolean))];
   fins.forEach(f => { const c = D().cards.find(c => c.last4 === f); window._imp.cardMap[f] = c ? c.id : ai ? '' : 'new'; });
@@ -1831,8 +1870,20 @@ function doImport(){
     dispatch('tx', {id: uid(), amount: e.total, desc: x.desc, category: I.cats[x.i], payer: e.payer, split: e.split, date: x.date, method: e.method, card: e.card,
       installments: e.n, ...(I.ai || x.edited ? {} : {startYm: addMonths(I.ym, -(x.k - 1))}), imp: x.sig});
   }
+  let adj = 0;
+  if (!I.ai){                                             // a fatura mostra até onde ela foi: ajusta o fechamento daquele mês
+    const byCard = {};
+    for (const x of list){ const e = impEff(x); if (e.card && x.k === 1 && !x.edited) (byCard[e.card] = byCard[e.card] || []).push(x.date); }
+    for (const [cid, ds] of Object.entries(byCard)){
+      const c = D().cards.find(k => k.id === cid); if (!c) continue;
+      ds.sort(); const max = ds.at(-1), min = ds[0], prev = addMonths(I.ym, -1);
+      if (I.close && Object.keys(byCard).length === 1) adj += setCardClose(cid, I.ym, I.close) ? 1 : 0;
+      else if (closeDate(c, I.ym) <= max){ const d = new Date(max + 'T12:00:00'); d.setDate(d.getDate() + 1); adj += setCardClose(cid, I.ym, d.toLocaleDateString('sv-SE')) ? 1 : 0; }
+      if (closeDate(D().cards.find(k => k.id === cid), prev) > min) adj += setCardClose(cid, prev, min) ? 1 : 0;
+    }
+  }
   closeSheet(); curYm = I.ai ? ymOf(list.map(x => x.date).sort().pop()) : I.ym; tab = 'extrato'; extrMode = 'tx'; render(); scrollTo(0, 0);
-  toast(`✓ ${list.length} lançamento(s) importado(s)`);
+  toast(`✓ ${list.length} lançamento(s) importado(s)${adj ? ' · fechamento do cartão ajustado' : ''}`);
 }
 
 /* ================= organizar prints com IA ================= */
@@ -1999,6 +2050,7 @@ function pickImport(){
 const PDF_PROMPT = `Esta é a fatura de um cartão de crédito brasileiro. Extraia TODOS os lançamentos da fatura.
 Responda somente com texto puro, sem comentários:
 - primeira linha: VENCIMENTO;AAAA-MM-DD (data de vencimento da fatura)
+- segunda linha: FECHAMENTO;AAAA-MM-DD (data de fechamento ou corte desta fatura; se não aparecer, deixe vazio)
 - depois, um CSV separado por ponto e vírgula com o cabeçalho exato: Data;Descrição;Valor;Parcela;Final do Cartão
 Regras:
 - Data em DD/MM/AAAA, com o ano certo pelo período da fatura (compras de dezembro numa fatura de janeiro são do ano anterior).
@@ -2021,7 +2073,8 @@ async function importPdf(f){
   const due = (String(out).match(/VENCIMENTO\s*;\s*(\d{4}-\d{2}-\d{2})/i) || [])[1];
   const csv = cleanAIText(out);
   if (!csv || csv.split('\n').length < 2){ const m = $('#pdfMsg'); if (m) m.innerHTML = '<span class="bad">A IA não encontrou lançamentos nesse PDF.</span>'; return; }
-  closeSheet(); readImport(`Fatura_${due || today()} (PDF)`, csv);
+  const close = (String(out).match(/FECHAMENTO\s*;\s*(\d{4}-\d{2}-\d{2})/i) || [])[1];
+  closeSheet(); readImport(`Fatura_${due || today()} (PDF)`, csv, {close});
 }
 function decodeBytes(u8){ let t = new TextDecoder('utf-8').decode(u8); if (t.includes('�')) t = new TextDecoder('windows-1252').decode(u8); return t; }
 window.receiveSharedFile = (name, b64) => {
